@@ -1,6 +1,6 @@
 odrive/controller_manager:
   ros__parameters:
-    update_rate: 300  # Frecuencia de actualización en Hz para un control de esfuerzo suave
+    update_rate: 300
 
     joint_state_broadcaster:
       type: joint_state_broadcaster/JointStateBroadcaster

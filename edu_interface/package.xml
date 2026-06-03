@@ -3,8 +3,8 @@
 <package format="3">
   <name>edu_interface</name>
   <version>0.0.0</version>
-  <description>Interfaz de control para ODrive y brazo robot</description>
-  <maintainer email="tu_correo@email.com">Tu Nombre</maintainer>
+  <description>ODrive Ros2 control interface for Franka robot teleoperation</description>
+  <maintainer email="adiazbenav2025@ec-nantes.fr">Alejandro Diaz</maintainer>
   <license>Apache License 2.0</license>
 
   <buildtool_depend>ament_python</buildtool_depend>
