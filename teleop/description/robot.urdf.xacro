@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<robot name="edu_interface_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <link name="world"/>
+
+  <link name="motor_pulley_link"/>
+
+  <joint name="cart_axis" type="continuous">
+    <parent link="world"/>
+    <child link="motor_pulley_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="50.0" velocity="20.0"/>
+  </joint>
+
+  <ros2_control name="ODriveHardware" type="system">
+    <hardware>
+     <plugin>odrive_ros2_control_plugin/ODriveHardwareInterface</plugin>
+      <param name="can">can0</param>
+    </hardware>
+    
+    <joint name="cart_axis">
+      <param name="node_id">0</param>
+      
+      <command_interface name="effort"/>
+      
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+  </ros2_control>
+
+</robot>

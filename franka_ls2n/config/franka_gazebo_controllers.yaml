@@ -1,0 +1,35 @@
+/**:
+  controller_manager:
+    ros__parameters:
+      update_rate: 1000  # Hz
+
+      joint_state_broadcaster:
+        type: joint_state_broadcaster/JointStateBroadcaster
+
+      cart_imp_4dof:
+        type: franka_controllers/CartImp4DoF
+
+      joint_position_example_controller:
+        type: franka_example_controllers/JointPositionExampleController
+
+      cart_imp_kdl_6dof:
+        type: franka_controllers/CartImpKDL6DoF
+
+/**:
+  cart_imp_4dof:
+    ros__parameters:
+      robot_type: fr3
+      cartesian_stiffness: [400.0, 400.0, 400.0, 30.0, 30.0, 30.0]
+      cartesian_damping:   [40.0,  40.0,  40.0,  11.0, 11.0, 11.0]
+
+/**:
+  joint_position_example_controller:
+    ros__parameters:
+      gazebo: true
+
+/**:
+  cart_imp_kdl_6dof:
+    ros__parameters:
+      arm_id: "fr3"
+      k_gains: [600.0, 600.0, 600.0, 600.0, 250.0, 150.0, 50.0]
+      d_gains: [50.0, 50.0, 50.0, 20.0, 20.0, 20.0, 10.0]

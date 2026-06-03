@@ -1,0 +1,116 @@
+<?xml version="1.0"?>
+
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:macro name="franka_ls2n_ros2_control"
+               params="arm_id
+                       robot_ip:=''
+                       use_fake_hardware:=false
+                       fake_sensor_commands:=false
+                       gazebo:=false
+                       hand:=false
+                       gazebo_effort:=false
+                       arm_prefix:=''">
+
+    <xacro:property name="arm_prefix_modified"
+                    value="${'' if arm_prefix == '' else arm_prefix + '_'}" />
+
+    <ros2_control name="${arm_prefix_modified}FrankaHardwareInterface" type="system">
+      <hardware>
+        <param name="version">0.1.0</param>
+        <param name="arm_id">${arm_id}</param>
+        <param name="prefix">${arm_prefix}</param>
+
+        <xacro:if value="${use_fake_hardware}">
+          <plugin>fake_components/GenericSystem</plugin>
+          <param name="fake_sensor_commands">${fake_sensor_commands}</param>
+          <param name="state_following_offset">0.0</param>
+        </xacro:if>
+
+        <xacro:if value="${gazebo}">
+          <plugin>franka_ign_ros2_control/IgnitionSystem</plugin>
+        </xacro:if>
+
+        <xacro:if value="${use_fake_hardware == 0 and gazebo == 0}">
+          <plugin>franka_hardware/FrankaHardwareInterface</plugin>
+          <param name="robot_ip">${robot_ip}</param>
+          <param name="arm_prefix">${arm_prefix}</param>
+        </xacro:if>
+      </hardware>
+
+      <!-- ── Joint interfaces ──────────────────────────────────────── -->
+      <xacro:macro name="ls2n_configure_joint" params="joint_name initial_position">
+        <joint name="${joint_name}">
+          <!-- position and velocity command interfaces
+               (velocity/position disabled in Gazebo due to upstream bug
+                https://github.com/ros-controls/gz_ros2_control/issues/343) -->
+          <command_interface name="position"/>
+          <command_interface name="velocity"/>
+          <!-- effort interface: always on for real robot; optional in Gazebo -->
+          <xacro:if value="${gazebo == 0 or gazebo_effort == 1}">
+            <command_interface name="effort"/>
+          </xacro:if>
+
+          <state_interface name="position">
+            <param name="initial_value">${initial_position}</param>
+          </state_interface>
+          <state_interface name="velocity"/>
+          <state_interface name="effort"/>
+        </joint>
+      </xacro:macro>
+
+      <xacro:ls2n_configure_joint joint_name="${arm_prefix}${arm_id}_joint1" initial_position="0.0"/>
+      <xacro:ls2n_configure_joint joint_name="${arm_prefix}${arm_id}_joint2" initial_position="${-pi/4}"/>
+      <xacro:ls2n_configure_joint joint_name="${arm_prefix}${arm_id}_joint3" initial_position="0.0"/>
+      <xacro:ls2n_configure_joint joint_name="${arm_prefix}${arm_id}_joint4" initial_position="${-3*pi/4}"/>
+      <xacro:ls2n_configure_joint joint_name="${arm_prefix}${arm_id}_joint5" initial_position="0.0"/>
+      <xacro:ls2n_configure_joint joint_name="${arm_prefix}${arm_id}_joint6" initial_position="${pi/2}"/>
+      <xacro:ls2n_configure_joint joint_name="${arm_prefix}${arm_id}_joint7" initial_position="${pi/4}"/>
+
+      <xacro:if value="${gazebo and hand}">
+        <xacro:ls2n_configure_joint joint_name="${arm_prefix}${arm_id}_finger_joint1" initial_position="0.0"/>
+      </xacro:if>
+
+      <!-- ── General-purpose I/O ───────────────────────────────────── -->
+      <xacro:macro name="ls2n_gpio" params="prefix command_interface index">
+        <gpio name="${prefix}">
+          <command_interface name="${command_interface}"/>
+          <param name="index">${index}</param>
+        </gpio>
+      </xacro:macro>
+
+      <!-- Cartesian velocity interfaces -->
+      <xacro:ls2n_gpio prefix="vx" command_interface="cartesian_velocity" index="0"/>
+      <xacro:ls2n_gpio prefix="vy" command_interface="cartesian_velocity" index="1"/>
+      <xacro:ls2n_gpio prefix="vz" command_interface="cartesian_velocity" index="2"/>
+      <xacro:ls2n_gpio prefix="wx" command_interface="cartesian_velocity" index="3"/>
+      <xacro:ls2n_gpio prefix="wy" command_interface="cartesian_velocity" index="4"/>
+      <xacro:ls2n_gpio prefix="wz" command_interface="cartesian_velocity" index="5"/>
+
+      <!-- Cartesian pose interfaces (16 elements) -->
+      <xacro:macro name="ls2n_loop" params="i">
+        <xacro:unless value="${i == 16}">
+          <xacro:ls2n_gpio prefix="${i}" command_interface="cartesian_pose_command" index="${i}"/>
+          <xacro:ls2n_loop i="${i+1}"/>
+        </xacro:unless>
+      </xacro:macro>
+      <xacro:ls2n_loop i="0"/>
+
+      <!-- Elbow command interfaces -->
+      <xacro:ls2n_gpio prefix="joint_3_position" command_interface="elbow_command" index="0"/>
+      <xacro:ls2n_gpio prefix="joint_4_sign"     command_interface="elbow_command" index="1"/>
+
+    </ros2_control>
+
+    <!-- ── Ignition/Gazebo plugin — points to OUR controller YAML ── -->
+    <xacro:if value="${gazebo}">
+      <gazebo>
+        <plugin filename="franka_ign_ros2_control-system"
+                name="ign_ros2_control::IgnitionROS2ControlPlugin">
+          <parameters>$(find franka_ls2n)/config/franka_gazebo_controllers.yaml</parameters>
+        </plugin>
+      </gazebo>
+    </xacro:if>
+
+  </xacro:macro>
+</robot>

@@ -1,0 +1,14 @@
+odrive/controller_manager:
+  ros__parameters:
+    update_rate: 300  # Frecuencia de actualización en Hz para un control de esfuerzo suave
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    effort_controller:
+      type: effort_controllers/JointGroupEffortController
+
+odrive/effort_controller:
+  ros__parameters:
+    joints:
+      - cart_axis

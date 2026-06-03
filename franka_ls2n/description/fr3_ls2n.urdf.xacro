@@ -1,0 +1,73 @@
+<?xml version='1.0' encoding='utf-8'?>
+
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="fr3">
+
+  <xacro:include filename="$(find franka_description)/robots/common/franka_robot.xacro"/>
+
+  <xacro:arg name="arm_id"               default="fr3" />
+  <xacro:arg name="arm_prefix"           default="" />
+  <xacro:arg name="no_prefix"            default="false"/>
+  <xacro:arg name="hand"                 default="true" />
+  <xacro:arg name="ee_id"                default="franka_hand" />
+  <xacro:arg name="special_connection"   default="" />
+  <xacro:arg name="xyz_ee"               default="0 0 0" />
+  <xacro:arg name="rpy_ee"               default="0 0 ${-pi/4}" />
+  <xacro:arg name="tcp_xyz"              default="0 0 0.1034" />
+  <xacro:arg name="tcp_rpy"              default="0 0 0" />
+  <xacro:arg name="safety_distance"      default="0.03" />
+  <xacro:arg name="with_sc"              default="false" />
+  <xacro:arg name="ros2_control"         default="false" />
+  <xacro:arg name="robot_ip"             default="" />
+  <xacro:arg name="use_fake_hardware"    default="false" />
+  <xacro:arg name="fake_sensor_commands" default="false" />
+  <xacro:arg name="gazebo"               default="false" />
+  <xacro:arg name="gazebo_effort"        default="false" />
+  <xacro:arg name="description_pkg"      default="franka_description" />
+
+  <xacro:property name="prefix"          value="$(arg arm_prefix)"/>
+  <xacro:property name="modified_prefix" value="${prefix + '_' if prefix else ''}"/>
+
+
+  <xacro:franka_robot
+      arm_id="fr3"
+      joint_limits="${xacro.load_yaml('$(find franka_description)/robots/fr3/joint_limits.yaml')}"
+      inertials="${xacro.load_yaml('$(find franka_description)/robots/fr3/inertials.yaml')}"
+      kinematics="${xacro.load_yaml('$(find franka_description)/robots/fr3/kinematics.yaml')}"
+      dynamics="${xacro.load_yaml('$(find franka_description)/robots/fr3/dynamics.yaml')}"
+      gazebo="$(arg gazebo)"
+      hand="$(arg hand)"
+      ee_id="$(arg ee_id)"
+      special_connection="$(arg special_connection)"
+      xyz_ee="$(arg xyz_ee)"
+      rpy_ee="$(arg rpy_ee)"
+      tcp_xyz="$(arg tcp_xyz)"
+      tcp_rpy="$(arg tcp_rpy)"
+      safety_distance="$(arg safety_distance)"
+      with_sc="$(arg with_sc)"
+      ros2_control="false"
+      robot_ip="$(arg robot_ip)"
+      use_fake_hardware="$(arg use_fake_hardware)"
+      fake_sensor_commands="$(arg fake_sensor_commands)"
+      gazebo_effort="$(arg gazebo_effort)"
+      no_prefix="$(arg no_prefix)"
+      arm_prefix="${modified_prefix}"
+      description_pkg="$(arg description_pkg)"
+      connected_to="base">
+  </xacro:franka_robot>
+
+  <!-- custom ros2_control: loads franka_ls2n YAML -->
+  <xacro:if value="$(arg ros2_control)">
+    <xacro:include filename="$(find franka_ls2n)/description/franka_ls2n.ros2_control.xacro"/>
+    <xacro:franka_ls2n_ros2_control
+        arm_id="fr3"
+        robot_ip="$(arg robot_ip)"
+        use_fake_hardware="$(arg use_fake_hardware)"
+        fake_sensor_commands="$(arg fake_sensor_commands)"
+        gazebo="$(arg gazebo)"
+        hand="$(arg hand)"
+        gazebo_effort="$(arg gazebo_effort)"
+        arm_prefix="${modified_prefix}"
+    />
+  </xacro:if>
+
+</robot>
