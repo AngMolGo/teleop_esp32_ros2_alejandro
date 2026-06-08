@@ -5,7 +5,7 @@
   <version>0.0.0</version>
   <description>ODrive Ros2 control interface for Franka robot teleoperation</description>
   <maintainer email="adiazbenav2025@ec-nantes.fr">Alejandro Diaz</maintainer>
-  <license>Apache License 2.0</license>
+  <license>TODO: License declaration</license>
 
   <buildtool_depend>ament_python</buildtool_depend>
 

@@ -11,7 +11,7 @@ class EduInterfaceControl(Node):
     def __init__(self):
         super().__init__('edu_interface_control')
 
-        # --- Variables de estado y lógica original ---
+        # --- Variables de estado ---
         self.interface = 'OFF'
         self.force_franka = 0.0
         self.torque_value = 0.0
@@ -21,17 +21,19 @@ class EduInterfaceControl(Node):
         self.vel = 0.0
         self.effort = 0.0
         
-        # Variables para el Homing Basado en Tiempo Real (Inmune a Hz)
+        # Variables para el Homing Basado en Tiempo Real
         self.homing_done = False
         self.odrive_connected = False      
         self.pos_offset = 0.0
         self.last_pos_for_homing = 0.0
         
-        self.homing_phase = 0          # Controla en qué etapa del homing estamos
-        self.homing_start_time = 0.0   # Cronómetro de inicio
-        self.homing_stop_time = 0.0    # Cronómetro de impacto
+        self.homing_phase = 0          
+        self.homing_start_time = 0.0   
+        self.homing_stop_time = 0.0    
 
-        # --- Clientes de Servicios (Despertar ODrive) ---
+        self.max_travel = 0.140
+
+        # --- Clientes de Servicios ---
         self.cli_switch = self.create_client(
             SwitchController, '/odrive/controller_manager/switch_controller')
 
@@ -42,17 +44,13 @@ class EduInterfaceControl(Node):
         self.interface_gui_sub = self.create_subscription(
             String, 'pub_gui', self.interface_gui_callback, 10)
             
-        # Leemos el ODrive en su espacio de nombres privado
         self.joint_state_sub = self.create_subscription(
             JointState, '/odrive/joint_states', self.joint_state_callback, 10)
 
         # --- Publicadores ---
-        # Tópico verificado de comandos de esfuerzo del ODrive
         self.effort_cmd_pub = self.create_publisher(
             Float64MultiArray, '/odrive/effort_controller/commands', 10)
             
-        # ¡CORRECCIÓN CRUCIAL!: Volvemos a tu tópico original 'interface_state'
-        # para que el nodo integrador combine los datos con el Franka sin romper RViz
         self.sensor_msg_pub = self.create_publisher(
             JointState, 'interface_state', 10)
 
@@ -61,12 +59,12 @@ class EduInterfaceControl(Node):
 
         # --- Bucle de control principal (300 Hz) ---
         self.timer = self.create_timer(1.0 / 300.0, self.update_loop)
-        self.get_logger().info('Nodo de Control Iniciado. Esperando que ODrive responda...')
+        self.get_logger().info('Waiting for ODrive...')
 
     def activate_odrive_controller(self):
         """Activa el effort_controller en ros2_control de forma asíncrona"""
         if not self.cli_switch.wait_for_service(timeout_sec=5.0):
-            self.get_logger().error('¡El administrador del ODrive no responde!')
+            self.get_logger().error('ODrive not responding!')
             return
 
         req = SwitchController.Request()
@@ -106,66 +104,61 @@ class EduInterfaceControl(Node):
         if not self.odrive_connected:
             return
 
-        # Obtenemos el tiempo actual de ROS 2 en segundos
         current_time = self.get_clock().now().nanoseconds / 1e9
 
-        # FASE 0: Iniciar el movimiento
         if self.homing_phase == 0:
-            self.publish_effort_command(-0.03) 
+            self.publish_effort_command(0.03) 
             self.homing_start_time = current_time
             self.homing_phase = 1
-            self.get_logger().info('Homing Fase 1: Motor arrancando (-0.03 Nm)...')
+            self.get_logger().info('Starting motor at 0.03 Nm...')
             return
 
-        # FASE 1: Esperar 1.5 segundos reales para asegurar que salió del cero
         if self.homing_phase == 1:
-            self.publish_effort_command(-0.03)
+            self.publish_effort_command(0.03)
             if (current_time - self.homing_start_time) < 1.5:
                 self.last_pos_for_homing = self.raw_pos
                 return
             else:
                 self.homing_phase = 2
-                self.get_logger().info('Homing Fase 2: Buscando tope físico...')
+                self.get_logger().info('Waiting for calibration...')
                 return
 
-        # FASE 2: Detectar el tope físico (congelamiento de posición)
         if self.homing_phase == 2:
-            self.publish_effort_command(-0.03)
+            self.publish_effort_command(0.03)
             
-            # Si el motor se mueve menos de 0.002, asumimos que chocó
             if abs(self.raw_pos - self.last_pos_for_homing) < 0.002:
-                # Iniciamos el cronómetro de impacto si no estaba iniciado
                 if self.homing_stop_time == 0.0:
                     self.homing_stop_time = current_time
-                # Si lleva más de 0.5 segundos reales presionado contra el tope
                 elif (current_time - self.homing_stop_time) > 0.5:
                     self.publish_effort_command(0.0) 
                     self.pos_offset = self.raw_pos   
                     self.homing_done = True
-                    self.get_logger().info('¡Homing completado! Tope detectado. Pasando control.')
+                    self.get_logger().info('Homing complete!')
             else:
-                # Si se sigue moviendo, reseteamos el cronómetro de impacto
                 self.homing_stop_time = 0.0
                 
             self.last_pos_for_homing = self.raw_pos
+
     def update_loop(self):
-        # 1. Rutina de Homing obligatoria al inicio
         if not self.homing_done:
             self.process_homing()
             return 
 
-        # 2. Cálculos de posición con offset (Tu fórmula original de CAN)
-        current_pos_adjusted = ((self.raw_pos - self.pos_offset) * 27.5) / 1000.0
+        raw_travel_m = ((self.raw_pos - self.pos_offset) * 28.5) / 1000.0
+        current_pos_adjusted = self.max_travel + raw_travel_m
 
-        # 3. Construimos el mensaje con el nombre estructural original
+        if current_pos_adjusted < 0.0:
+            current_pos_adjusted = 0.0
+        elif current_pos_adjusted > self.max_travel:
+            current_pos_adjusted = self.max_travel
+
         state_msg = JointState()
         state_msg.header.stamp = self.get_clock().now().to_msg() 
-        state_msg.name = ["state"] # Mantenemos el nombre idéntico a tu código CAN exitoso
+        state_msg.name = ["state"] 
         state_msg.position = [current_pos_adjusted]
         state_msg.velocity = [self.vel]
         state_msg.effort = [self.effort]
         
-        # 4. Publicamos condicionado por la GUI tal y como lo tenías antes
         if self.interface == 'ON':
             self.sensor_msg_pub.publish(state_msg)
 
@@ -175,7 +168,6 @@ class EduInterfaceControl(Node):
                 applied_torque = 0.05 if self.torque_value > 0 else -0.05
             self.publish_effort_command(applied_torque)
         else:
-            # Si está OFF, mantenemos el torque en 0 para que puedas moverlo libremente
             self.publish_effort_command(0.0)
 
 def main(args=None):

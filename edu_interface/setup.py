@@ -23,7 +23,7 @@ setup(
     maintainer='Alejandro Diaz',  
     maintainer_email='adiazbenav2025@ec-nantes.fr',
     description='ODrive Ros2 control interface for Franka robot teleoperation',
-    license='Apache License 2.0',
+    license='TODO: License declaration',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [

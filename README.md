@@ -1,6 +1,6 @@
 # Teleoperation ROS 2 Control Ecosystem
 
-This repository integrates the control and teleoperation environment for a 4-DOF Franka Emika robot arm mounted on a linear rail driven by an ODrive motor, including CAN-based IMU sensor data acquisition.
+This repository integrates the control and teleoperation environment for a 4-DOF Franka robot arm.
 
 ---
 
@@ -24,22 +24,26 @@ python3 src/teleop_ros2_control/ODriveResources-master/examples/can_calibrate.py
 # 5. Verify the CAN traffic status
 sudo ip link set can0 up type can bitrate 250000
 candump can0
+```
 
-Usage Instructions
-1. Simulation and Core Controllers
+---
 
-Launch Gazebo, RViz, and the Cartesian Impedance controller (cart_imp_4dof) for the Franka arm:
-Bash
+## Usage Instructions
 
+### 1. Simulation and Core Controllers
+
+Launch Gazebo, RViz, and the Cartesian Impedance controller (`cart_imp_4dof`) for the Franka arm:
+
+```bash
 ros2 launch franka_ls2n gazebo_cart_imp_4dof.launch.py
+```
 
-2. Teleoperation Interface
+### 2. Teleoperation Interface
 
 In a separate terminal, execute the core control loop interface. This node triggers the automatic time-delayed Homing sequence for the ODrive at 300 Hz and handles telemetry tracking:
-Bash
 
+```bash
 ros2 launch edu_interface edu_interface.launch.py
+```
 
-Data Flow
-
-The EDU interface processes hardware states and publishes joint transformations on /interface_state and inertial telemetry on /imu. The high-level impedance controller subscribes to these topics to drive the robot end-effector coordinates.
+---

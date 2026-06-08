@@ -4,7 +4,7 @@
          type="franka_controllers::CartImp4DoF"
          base_class_type="controller_interface::ControllerInterface">
         <description>
-            solene Cartesian Impedance Controller
+            Solene Cartesian Impedance Controller
         </description>
     </class>
 

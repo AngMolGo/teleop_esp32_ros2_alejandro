@@ -14,7 +14,7 @@ class EduInterfaceRvizRos2(Node):
     def __init__(self):  
         super().__init__('edu_interface_rviz')
         self.rate_hz = 100.0
-        self.z = 0.144
+        self.z = 0.284
 
         # Inicialización segura de la IMU (evita cuaternión 0,0,0,0 inicial)
         self.imu_data = Imu()

@@ -89,25 +89,23 @@ Eigen::Matrix<double,6,1> CartImp4DoF::poseError(
 
   Eigen::Matrix<double,6,1> err;
 
-  // 1. Erreur de position (repère base)
   err.head(3) = desired.translation() - current.translation();
 
-  // 2. Erreur d'orientation (repère base)
   Eigen::Matrix3d R_des = desired.linear();
   Eigen::Matrix3d R_cur = current.linear();
   
+  Eigen::Matrix3d R_err = R_des * R_cur.transpose();
 
-  Eigen::Vector3d err_ori;
-  err_ori.setZero();
-  for (int i = 0; i < 3; i++) {
-    err_ori += R_cur.col(i).cross(R_des.col(i));
-  }
-  err.tail(3) = 0.5 * err_ori;
+  Eigen::AngleAxisd angle_axis(R_err);
+
+  double angle = angle_axis.angle();
+  Eigen::Vector3d rot_axis = angle_axis.axis();
+  Eigen::Vector3d rot_error = rot_axis * angle;
+
+  err.tail(3) = rot_error;
 
   return err;
 }
-
-
 
 // ================================================================
 //  LIFECYCLE
