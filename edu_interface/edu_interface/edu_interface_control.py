@@ -31,7 +31,7 @@ class EduInterfaceControl(Node):
         self.homing_start_time = 0.0   
         self.homing_stop_time = 0.0    
 
-        self.max_travel = 0.140
+        self.max_travel = 0.135
 
         # --- Clientes de Servicios ---
         self.cli_switch = self.create_client(
@@ -78,7 +78,7 @@ class EduInterfaceControl(Node):
 
     def force_franka_callback(self, msg: Float64):
         self.force_franka = msg.data
-        self.torque_value = 0.0275 * self.force_franka * 0.01
+        self.torque_value = 0.0285 * self.force_franka * 0.01
 
     def joint_state_callback(self, msg):
         if "cart_axis" in msg.name:

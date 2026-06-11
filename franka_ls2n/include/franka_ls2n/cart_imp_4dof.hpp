@@ -81,9 +81,9 @@ private:
   Eigen::Matrix<double,6,6> K_;  // raideur cartésienne
   Eigen::Matrix<double,6,6> D_;  // amortissement cartésien
 
-  // Gains null-space
-  const double k_ns_ = 10.0;
-  const double d_ns_ =  1.0;
+// Gains null-space
+  const double k_ns_ = 15.0;
+  const double d_ns_ = 2.0 * std::sqrt(k_ns_);
 
   // Initialisation
   bool initialized_  = false;
@@ -127,6 +127,13 @@ private:
   double cmd_drx_ {0.0};
   double cmd_dry_ {0.0};
   double cmd_drz_ {0.0};
+
+  // Filtro de velocidad
+  Eigen::Matrix<double,6,1> Xdot_filtered_;
+
+  // Consignas para X e Y (listas para cuando las conectes en el futuro)
+  double cmd_dx_ {0.0};
+  double cmd_dy_ {0.0};
 
   //------------------------------------------------------
   sensor_msgs::msg::Imu imu_msg_;

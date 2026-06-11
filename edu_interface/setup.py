@@ -29,6 +29,7 @@ setup(
         'console_scripts': [
             'edu_interface_control = edu_interface.edu_interface_control:main',
             'edu_interface_rviz_ros2 = edu_interface.edu_interface_rviz_ros2:main',
+            'virtual_wall_bridge = edu_interface.virtual_wall_bridge:main',
         ],
     },
 )

@@ -21,60 +21,10 @@
 #include <franka_ls2n/cart_imp_4dof.hpp>
 #include <Eigen/Geometry>
 #include "pluginlib/class_list_macros.hpp"
+#include <franka_ls2n/kinematics.hpp>
+#include <franka_ls2n/pseudo_inversion.hpp>
 
 namespace franka_controllers {
-
-// ================================================================
-//  CINÉMATIQUE — paramètres DH Franka FR3
-// ================================================================
-
-static Eigen::Matrix4d DH(double alpha, double a, double d, double q) {
-  Eigen::Matrix4d T;
-  // Modified DH matrix:
-  T << cos(q), -sin(q), 0.0, a,
-       sin(q)*cos(alpha),  cos(q)*cos(alpha), -sin(alpha), -d*sin(alpha),
-       sin(q)*sin(alpha),  cos(q)*sin(alpha),  cos(alpha),  d*cos(alpha),
-       0,        0,                  0,                 1;
-  return T;
-}
-// Paramètres DH du FR3 (7 joints + 1 segment fixe flasque)
-static const double DH_a[]     = {0, 0, 0, 0.0825, -0.0825, 0, 0.088, 0};
-static const double DH_d[]     = {0.333, 0, 0.316, 0, 0.384, 0, 0, 0.107};
-static const double DH_alpha[] = {0, -M_PI/2, M_PI/2, M_PI/2,
-                                  -M_PI/2, M_PI/2, M_PI/2, 0};
-
-
-
-Eigen::Affine3d CartImp4DoF::getForwardKinematics(
-    const Eigen::Matrix<double,7,1>& q) {
-  Eigen::Matrix4d T = Eigen::Matrix4d::Identity();
-  for (int i = 0; i < 7; i++)
-    T = T * DH(DH_alpha[i], DH_a[i], DH_d[i], q[i]);
-  T = T * DH(DH_alpha[7], DH_a[7], DH_d[7], 0.0);
-  return Eigen::Affine3d(T);
-}
-
-Eigen::Matrix<double,6,7> CartImp4DoF::getJacobian(
-    const Eigen::Matrix<double,7,1>& q) {
-
-  // Construire la chaîne T_0^i pour i = 0..7
-  Eigen::Matrix4d chain[8];
-  chain[0] = Eigen::Matrix4d::Identity();
-  for (int i = 0; i < 7; i++)
-    chain[i+1] = chain[i] * DH(DH_alpha[i], DH_a[i], DH_d[i], q[i]);
-
-  Eigen::Vector3d p_ee = getForwardKinematics(q).translation();
-
-  Eigen::Matrix<double,6,7> J;
-  J.setZero();
-  for (int i = 1; i < 8; i++) {
-    Eigen::Vector3d z = chain[i].block<3,1>(0,2);
-    Eigen::Vector3d p = chain[i].block<3,1>(0,3);
-    J.block<3,1>(0,i-1) = z.cross(p_ee - p);   // partie linéaire
-    J.block<3,1>(3,i-1) = z;                    // partie angulaire
-  }
-  return J;
-}
 
 // ================================================================
 //  ERREUR CARTÉSIENNE 6D
@@ -88,21 +38,23 @@ Eigen::Matrix<double,6,1> CartImp4DoF::poseError(
     const Eigen::Affine3d& current) {
 
   Eigen::Matrix<double,6,1> err;
-
   err.head(3) = desired.translation() - current.translation();
 
-  Eigen::Matrix3d R_des = desired.linear();
-  Eigen::Matrix3d R_cur = current.linear();
-  
-  Eigen::Matrix3d R_err = R_des * R_cur.transpose();
+  Eigen::Quaterniond q_des(desired.linear());
+  Eigen::Quaterniond q_cur(current.linear());
 
-  Eigen::AngleAxisd angle_axis(R_err);
+  if (q_des.coeffs().dot(q_cur.coeffs()) < 0.0) {
+    q_cur.coeffs() << -q_cur.coeffs();
+  }
 
+  Eigen::Quaterniond q_err = q_des * q_cur.inverse();
+  q_err.normalize();
+
+  Eigen::AngleAxisd angle_axis(q_err);
   double angle = angle_axis.angle();
   Eigen::Vector3d rot_axis = angle_axis.axis();
-  Eigen::Vector3d rot_error = rot_axis * angle;
 
-  err.tail(3) = rot_error;
+  err.tail(3) = rot_axis * angle;
 
   return err;
 }
@@ -175,6 +127,7 @@ CallbackReturn CartImp4DoF::on_activate(
   init_counter_ = 0;
   has_cmd_      = false;
   q_.setZero(); dq_.setZero();
+  Xdot_filtered_.setZero();
  
   RCLCPP_INFO(get_node()->get_logger(), "Activé — stabilisation (%d cycles)...", wait_cycles_);
   return CallbackReturn::SUCCESS;
@@ -243,15 +196,16 @@ controller_interface::return_type CartImp4DoF::update(
 
 
   if (has_cmd_) {
-      // 1. TRANSLATION : Offset absolu depuis la pose initiale
+      Eigen::Vector3d x_outil_init = pose_des_init_.linear().col(0);
+      Eigen::Vector3d y_outil_init = pose_des_init_.linear().col(1);
       Eigen::Vector3d z_outil_init = pose_des_init_.linear().col(2);
+
       desired_pose_.translation() = pose_des_init_.translation() 
+                                    + cmd_dx_ * x_outil_init
+                                    + cmd_dy_ * y_outil_init
                                     - cmd_dz_ * z_outil_init;
 
-      // 2. ROTATION : Application directe du quaternion IMU sur la rotation initiale
       Eigen::Quaterniond q_init(pose_des_init_.linear());
-      // On calcule le nouveau quaternion désiré
-      Eigen::Quaterniond q_des = q_init * active_dq_;
       desired_pose_.linear() = (q_init * active_dq_).normalized().toRotationMatrix();
 
       has_cmd_ = false;
@@ -272,15 +226,17 @@ controller_interface::return_type CartImp4DoF::update(
   // Vitesse cartésienne courante : Xdot = J * dq
   Eigen::Matrix<double,6,1> Xdot = J * dq_;
 
-  // Couple d'impédance
-  Eigen::VectorXd tau = J.transpose() * (K_ * error - D_ * Xdot);
+  const double alpha = 0.02;
+  Xdot_filtered_ = alpha * Xdot + (1.0 - alpha) * Xdot_filtered_;
 
-  // ---- NULL-SPACE : maintenir la configuration initiale ---------
-  // Projete un rappel articulaire dans le null-space de J
-  // pour éviter la dérive des coudes sans perturber la tâche.
-  Eigen::MatrixXd JJT      = J * J.transpose();
-  Eigen::MatrixXd J_pinv   = J.transpose() * JJT.inverse();
-  Eigen::MatrixXd null_P   = Eigen::MatrixXd::Identity(7,7) - J_pinv * J;
+  // Couple d'impédance
+  Eigen::VectorXd tau = J.transpose() * (K_ * error - D_ * Xdot_filtered_);
+
+  // NULL-SPACE 
+  Eigen::MatrixXd J_pinv;
+  franka_controllers::pseudoInverse(J.transpose(), J_pinv, true); // true = Damped activado
+  
+  Eigen::MatrixXd null_P = Eigen::MatrixXd::Identity(7,7) - J.transpose() * J_pinv;
   Eigen::VectorXd tau_null = null_P * (k_ns_ * (q_nullspace_ - q_) - d_ns_ * dq_);
 
   tau += tau_null;
@@ -288,7 +244,7 @@ controller_interface::return_type CartImp4DoF::update(
   // ---- ENVOI COUPLES (saturation sécurité ±50 Nm) --------------
   for (int i = 0; i < num_joints; i++)
   {
-    double tau_cmd = std::max(-50.0, std::min(50.0, tau(i)));
+    double tau_cmd = std::max(-20.0, std::min(20.0, tau(i)));
     command_interfaces_[i].set_value(tau_cmd);
   }
 

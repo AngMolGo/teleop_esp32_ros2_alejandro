@@ -104,7 +104,7 @@ def generate_launch_description() -> LaunchDescription:
 
     # RViz visualisation
     rviz_config = os.path.join(
-        get_package_share_directory('franka_description'), 'rviz', 'visualize_franka.rviz'
+        get_package_share_directory('franka_ls2n'), 'rviz', 'visualize_franka.rviz'
     )
     rviz = Node(
         package='rviz2',
