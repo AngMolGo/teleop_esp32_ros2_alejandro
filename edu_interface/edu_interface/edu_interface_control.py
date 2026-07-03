@@ -78,7 +78,7 @@ class EduInterfaceControl(Node):
 
     def force_franka_callback(self, msg: Float64):
         self.force_franka = msg.data
-        self.torque_value = 0.0285 * self.force_franka * 0.01
+        self.torque_value = 0.0285 * self.force_franka
 
     def joint_state_callback(self, msg):
         if "cart_axis" in msg.name:
@@ -162,10 +162,12 @@ class EduInterfaceControl(Node):
         if self.interface == 'ON':
             self.sensor_msg_pub.publish(state_msg)
 
-            if abs(self.torque_value) < 0.05:
+            max_torque = 0.09
+
+            if abs(self.torque_value) < max_torque:
                 applied_torque = self.torque_value
             else:
-                applied_torque = 0.05 if self.torque_value > 0 else -0.05
+                applied_torque = max_torque if self.torque_value > 0 else -max_torque
             self.publish_effort_command(applied_torque)
         else:
             self.publish_effort_command(0.0)
