@@ -1,4 +1,3 @@
-#include <DFRobot_BNO055.h>
 
 #include "DFRobot_BNO055.h"
 #include "Wire.h"
