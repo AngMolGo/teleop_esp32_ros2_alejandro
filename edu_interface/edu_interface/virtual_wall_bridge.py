@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
+
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float64
+from sensor_msgs.msg import JointState, Imu
 from visualization_msgs.msg import Marker
 import time
 import math
+import numpy as np
+import tf_transformations
 
 class VirtualWallBridge(Node):
     def __init__(self):
@@ -13,20 +17,32 @@ class VirtualWallBridge(Node):
         self.publisher_ = self.create_publisher(Float64, '/force_franka', 10)
         self.rviz_wall_pub = self.create_publisher(Marker, '/virtual_wall_marker', 10)
         
-        self.subscription = self.create_subscription(
-            Marker,
-            '/tool_frame',
-            self.pose_callback,
+        # Subscribed to IMU to get orientation matrix
+        self.imu_sub = self.create_subscription(
+            Imu,
+            'imu',
+            self.imu_callback,
+            10
+        )
+        
+        # Subscribed to the virtual clutched state instead of the physical marker
+        self.joint_sub = self.create_subscription(
+            JointState,
+            'interface_state',
+            self.joint_state_callback,
             1
         )
         
-        self.z_wall_franka = 0.63   
+        self.imu_data = Imu()
+        self.imu_data.orientation.w = 1.0
+        
+        self.z_wall_franka = 0.55   
         self.offset_z = 0.45
         self.z_wall_interface = self.z_wall_franka - self.offset_z
         
         self.K_stiffness = 250.0      
         self.B_damping = 4.0          
-        self.max_force = 4.0 
+        self.max_force = 7 
         self.initial_force = 0.0      
         self.transition_zone = 0.005
         
@@ -51,9 +67,28 @@ class VirtualWallBridge(Node):
         
         self.get_logger().info(f'Virtual Wall calibrated. Franka Target Z: {self.z_wall_franka}m')
 
-    def pose_callback(self, msg):
-        current_z_interface = msg.pose.position.z
+    def imu_callback(self, msg: Imu):
+        self.imu_data = msg
+
+    def joint_state_callback(self, msg: JointState):
+        current_virtual_joint = msg.position[0]
         current_time = time.time()
+        
+        # Reconstruct the tool Z position including clutch and IMU rotation
+        z_local = 0.144 + current_virtual_joint
+        
+        pose1_matrix = tf_transformations.quaternion_matrix([
+            self.imu_data.orientation.x,
+            self.imu_data.orientation.y,
+            self.imu_data.orientation.z,
+            self.imu_data.orientation.w
+        ])
+        
+        pose2_matrix = np.identity(4)
+        pose2_matrix[1, 3] = z_local
+        
+        transformed_matrix = np.dot(pose1_matrix, pose2_matrix)
+        current_z_interface = transformed_matrix[2, 3]
         current_z_franka = current_z_interface + self.offset_z
         
         if self.last_z is not None and self.last_time is not None:

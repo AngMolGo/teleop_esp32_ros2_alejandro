@@ -17,23 +17,23 @@ def generate_launch_description():
     )
     
     
-    can_imu_receiver = Node(
-        package='dfrobot_imu_can',
-        executable='can_imu_receiver_node',
-        name='can_imu_receiver',
+    can_imu_joy = Node(
+        package='imu_joy_can',
+        executable='imu_joy_node',
+        name='imu_joy_can_node',
         output='screen'
     )   
 
 
     imu_rviz = Node(
-        package='dfrobot_imu_can',
+        package='imu_joy_can',
         executable='imu_rviz.py',
         name='imu_rviz_node',
         output='screen',
     )
 
     rviz_config_file = PathJoinSubstitution(
-        [FindPackageShare('dfrobot_imu_can'), 'rviz', 'imu.rviz']
+        [FindPackageShare('imu_joy_can'), 'rviz', 'imu.rviz']
     )
     rviz_node = Node(
         package='rviz2',
@@ -45,7 +45,7 @@ def generate_launch_description():
     )
     
     return LaunchDescription([
-        can_imu_receiver,
+        can_imu_joy,
         imu_rviz,
         rviz_node,
         world,

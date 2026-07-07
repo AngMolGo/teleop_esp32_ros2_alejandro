@@ -189,30 +189,28 @@ controller_interface::return_type CartImp4DoF::update(
     return controller_interface::return_type::OK;
   }
 
-  // ---- LECTURE DE LA COMMANDE -----------------------------------
+// ---- LECTURE DE LA COMMANDE -----------------------------------
 
   {
     std::lock_guard<std::mutex> lock(cmd_mutex_);
 
-
-  if (has_cmd_) {
-      Eigen::Vector3d x_outil_init = pose_des_init_.linear().col(0);
-      Eigen::Vector3d y_outil_init = pose_des_init_.linear().col(1);
+    if (has_cmd_) {
+      Eigen::Vector3d base_x = Eigen::Vector3d::UnitX();
+      Eigen::Vector3d base_y = Eigen::Vector3d::UnitY();
+      
+      // Mantenemos el eje Z anclado a la herramienta para la profundidad
       Eigen::Vector3d z_outil_init = pose_des_init_.linear().col(2);
 
       desired_pose_.translation() = pose_des_init_.translation() 
-                                    + cmd_dx_ * x_outil_init
-                                    + cmd_dy_ * y_outil_init
+                                    + cmd_dx_ * base_x
+                                    + cmd_dy_ * base_y
                                     - cmd_dz_ * z_outil_init;
 
       Eigen::Quaterniond q_init(pose_des_init_.linear());
       desired_pose_.linear() = (q_init * active_dq_).normalized().toRotationMatrix();
 
       has_cmd_ = false;
-  }
-
-
-
+    }
   }
 
   // ---- LOI D'IMPÉDANCE -----------------------------------------
@@ -269,14 +267,32 @@ void CartImp4DoF::interfaceStateCallback(
 
   if (!initialized_ || msg->position.empty()) return;
   std::lock_guard<std::mutex> lock(cmd_mutex_);
-  
 
-  if (has_cmd_) {
-    RCLCPP_DEBUG(get_node()->get_logger(), "Commande ignorée (précédente pas encore appliquée)");
+  // Instant emergency reset execution
+  if (!msg->name.empty() && msg->name[0] == "RESET") {
+    desired_pose_ = pose_des_init_;
+    cmd_dx_ = 0.0;
+    cmd_dy_ = 0.0;
+    cmd_dz_ = 0.0;
+    active_dq_ = Eigen::Quaterniond::Identity();
+    imu_initialized_ = false;
+    has_cmd_ = true;
+    RCLCPP_INFO(get_node()->get_logger(), "Emergency Reset Executed");
     return;
   }
 
-  cmd_dz_  =  msg->position[0];
+  if (has_cmd_) return;
+
+  cmd_dz_ = msg->position[0];
+  
+  if (msg->position.size() > 2) {
+    cmd_dx_ = msg->position[1];
+    cmd_dy_ = msg->position[2];
+  } else {
+    cmd_dx_ = 0.0;
+    cmd_dy_ = 0.0;
+  }
+
   cmd_drx_ = 0;
   cmd_dry_ = 0;
   cmd_drz_ = 0;

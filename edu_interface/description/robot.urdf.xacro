@@ -10,7 +10,7 @@
     <child link="motor_pulley_link"/>
     <origin xyz="0 0 0" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
-    <limit effort="50.0" velocity="20.0"/>
+    <limit effort="25.0" velocity="20.0"/>
   </joint>
 
   <ros2_control name="ODriveHardware" type="system">

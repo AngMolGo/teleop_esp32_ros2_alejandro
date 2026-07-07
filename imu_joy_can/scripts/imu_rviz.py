@@ -34,7 +34,7 @@ class ImuMarkerNode(Node):
         self.marker.type = 10  # Mesh resource type
         self.marker.id = 0
         self.marker.action = 0
-        self.marker.mesh_resource = "package://dfrobot_imu_can/description/visual/DFROBOT_Gravity.dae"
+        self.marker.mesh_resource = "package://imu_joy_can/description/visual/DFROBOT_Gravity.dae"
         self.marker.mesh_use_embedded_materials = True
         self.marker.scale.x = 1.0
         self.marker.scale.y = 1.0
