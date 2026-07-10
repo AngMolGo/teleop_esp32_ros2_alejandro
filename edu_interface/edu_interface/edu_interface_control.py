@@ -30,9 +30,7 @@ class EduInterfaceControl(Node):
         self.homing_stop_time = 0.0    
 
         self.max_travel = 0.135
-        self.last_button_a = 0
         self.last_button_b = 0
-        self.last_button_d = 0
 
         self.current_pos_adjusted = 0.0
         self.virtual_pos = 0.0
@@ -89,20 +87,40 @@ class EduInterfaceControl(Node):
         self.hardware_active = target_state
 
     def joy_callback(self, msg: Joy):
+        # Continuous tracking for Button A (Z-Axis Transmission Control)
         if len(msg.buttons) > 0:
             current_button_a = msg.buttons[0]
-            if current_button_a == 1 and self.last_button_a == 0:
-                if self.interface == 'ON':
+            # 0 or 6 means pressed/holding -> Mute transmission
+            if current_button_a in [0, 6]:
+                if self.interface != 'OFF':
                     self.interface = 'OFF'
                     self.joy_v_x = 0.0
                     self.joy_v_y = 0.0
-                    self.get_logger().info('Interface turned OFF')
-                else:
+                    self.get_logger().info('Button A held: Z-axis transmission suspended.')
+            # 8 or 1 means released -> Resume transmission
+            else:
+                if self.interface != 'ON':
                     self.interface = 'ON'
                     self.clutch_engaged_now = True
-                    self.get_logger().info('Interface turned ON')
-            self.last_button_a = current_button_a
+                    self.get_logger().info('Button A released: Z-axis transmission active.')
 
+        # Continuous tracking for Button D (Joystick X/Y Mode Control)
+        if len(msg.buttons) > 3:
+            current_button_d = msg.buttons[3]
+            # 0 or 6 means pressed/holding -> Enable Joystick movement
+            if current_button_d in [0, 6]:
+                if not self.joystick_active:
+                    self.joystick_active = True
+                    self.get_logger().info('Button D held: Joystick X/Y active.')
+            # Released -> Disable Joystick movement
+            else:
+                if self.joystick_active:
+                    self.joystick_active = False
+                    self.joy_v_x = 0.0
+                    self.joy_v_y = 0.0
+                    self.get_logger().info('Button D released: Joystick X/Y disabled.')
+
+        # Reset routine using Button B
         if len(msg.buttons) > 1:
             current_button_b = msg.buttons[1]
             if current_button_b == 1 and self.last_button_b == 0:
@@ -125,16 +143,7 @@ class EduInterfaceControl(Node):
                 self.joystick_active = False
             self.last_button_b = current_button_b
 
-        if len(msg.buttons) > 3:
-            current_button_d = msg.buttons[3]
-            if current_button_d == 1 and self.last_button_d == 0:
-                self.joystick_active = not self.joystick_active
-                self.get_logger().info(f'Joystick X/Y mode: {self.joystick_active}')
-                if not self.joystick_active:
-                    self.joy_v_x = 0.0
-                    self.joy_v_y = 0.0
-            self.last_button_d = current_button_d
-
+        # Process joystick inputs only when active
         if len(msg.axes) > 1 and self.joystick_active:
             norm_x = (msg.axes[0] - 128.0) / 127.0
             norm_y = (msg.axes[1] - 128.0) / 127.0

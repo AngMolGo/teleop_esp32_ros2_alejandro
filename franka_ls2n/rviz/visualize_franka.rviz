@@ -137,7 +137,7 @@ Visualization Manager:
       Enabled: true
       Name: Marker
       Namespaces:
-        haptic_wall: true
+        {}
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -145,6 +145,19 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /virtual_wall_marker
+      Value: true
+    - Class: rviz_default_plugins/Marker
+      Enabled: true
+      Name: Marker
+      Namespaces:
+        laparoscopic_camera: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /franka_ls2n/visualization/camera_cylinder
       Value: true
   Enabled: true
   Global Options:

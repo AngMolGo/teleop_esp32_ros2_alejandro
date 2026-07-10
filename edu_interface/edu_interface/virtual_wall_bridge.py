@@ -7,8 +7,6 @@ from sensor_msgs.msg import JointState, Imu
 from visualization_msgs.msg import Marker
 import time
 import math
-import numpy as np
-import tf_transformations
 
 class VirtualWallBridge(Node):
     def __init__(self):
@@ -17,32 +15,24 @@ class VirtualWallBridge(Node):
         self.publisher_ = self.create_publisher(Float64, '/force_franka', 10)
         self.rviz_wall_pub = self.create_publisher(Marker, '/virtual_wall_marker', 10)
         
-        # Subscribed to IMU to get orientation matrix
         self.imu_sub = self.create_subscription(
-            Imu,
-            'imu',
-            self.imu_callback,
-            10
-        )
+            Imu, 'imu', self.imu_callback, 10)
         
-        # Subscribed to the virtual clutched state instead of the physical marker
         self.joint_sub = self.create_subscription(
-            JointState,
-            'interface_state',
-            self.joint_state_callback,
-            1
-        )
+            JointState, 'interface_state', self.joint_state_callback, 1)
         
         self.imu_data = Imu()
         self.imu_data.orientation.w = 1.0
         
+        # Virtual wall calibration thresholds (Purely static/linear now)
         self.z_wall_franka = 0.55   
         self.offset_z = 0.45
-        self.z_wall_interface = self.z_wall_franka - self.offset_z
+        self.z_wall_interface = self.z_wall_franka - self.offset_z # 0.10m
         
+        # Haptic wall parameters
         self.K_stiffness = 250.0      
         self.B_damping = 4.0          
-        self.max_force = 7 
+        self.max_force = 7.0 
         self.initial_force = 0.0      
         self.transition_zone = 0.005
         
@@ -51,6 +41,7 @@ class VirtualWallBridge(Node):
         self.filtered_vel = 0.0       
         self.alpha = 0.2              
         
+        # RViz Marker configuration
         self.wall_marker = Marker()
         self.wall_marker.header.frame_id = "world"
         self.wall_marker.ns = "haptic_wall"
@@ -65,32 +56,24 @@ class VirtualWallBridge(Node):
         self.wall_marker.pose.position.z = self.z_wall_franka
         self.wall_marker.pose.orientation.w = 1.0
         
-        self.get_logger().info(f'Virtual Wall calibrated. Franka Target Z: {self.z_wall_franka}m')
+        self.get_logger().info(f'Pure Linear Virtual Wall calibrated. Interface Target Z: {self.z_wall_interface}m')
 
     def imu_callback(self, msg: Imu):
         self.imu_data = msg
 
     def joint_state_callback(self, msg: JointState):
+        if len(msg.position) < 1:
+            return
+
         current_virtual_joint = msg.position[0]
         current_time = time.time()
         
-        # Reconstruct the tool Z position including clutch and IMU rotation
-        z_local = 0.144 + current_virtual_joint
-        
-        pose1_matrix = tf_transformations.quaternion_matrix([
-            self.imu_data.orientation.x,
-            self.imu_data.orientation.y,
-            self.imu_data.orientation.z,
-            self.imu_data.orientation.w
-        ])
-        
-        pose2_matrix = np.identity(4)
-        pose2_matrix[1, 3] = z_local
-        
-        transformed_matrix = np.dot(pose1_matrix, pose2_matrix)
-        current_z_interface = transformed_matrix[2, 3]
+        # --- FIX: Calculate current Z directly using linear displacement ---
+        # We ignore IMU matrices here so rotation doesn't trigger early haptic feedback
+        current_z_interface = 0.144 + current_virtual_joint
         current_z_franka = current_z_interface + self.offset_z
         
+        # Velocity estimation and filtering based on pure linear Z
         if self.last_z is not None and self.last_time is not None:
             dt = current_time - self.last_time
             if dt > 0.0:
@@ -100,6 +83,7 @@ class VirtualWallBridge(Node):
         self.last_z = current_z_interface
         self.last_time = current_time
         
+        # Haptic feedback calculation based on pure linear Z penetration
         if current_z_interface < self.z_wall_interface:
             penetration = self.z_wall_interface - current_z_interface
             smooth_factor = 1.0 - math.exp(-penetration / self.transition_zone)
@@ -111,16 +95,13 @@ class VirtualWallBridge(Node):
                 damping_force = -self.B_damping * self.filtered_vel
             
             calculated_force = spring_force + damping_force
-            
-            if calculated_force < 0.0:
-                calculated_force = 0.0
-            elif calculated_force > self.max_force:
-                calculated_force = self.max_force
+            calculated_force = max(0.0, min(calculated_force, self.max_force))
                 
             msg_out = Float64()
             msg_out.data = float(calculated_force)
             self.publisher_.publish(msg_out)
             
+            # Visual feedback: Red for collision
             self.wall_marker.color.r = 1.0
             self.wall_marker.color.g = 0.0
             self.wall_marker.color.b = 0.0
@@ -128,7 +109,7 @@ class VirtualWallBridge(Node):
             
             franka_penetration = self.z_wall_franka - current_z_franka
             self.get_logger().info(
-                f'Franka Position Z: {current_z_franka:.4f}m | Penetration: {franka_penetration:.4f}m | Force: {calculated_force:.2f} N', 
+                f'Franka Linear Z: {current_z_franka:.4f}m | Penetration: {franka_penetration:.4f}m | Force: {calculated_force:.2f} N', 
                 throttle_duration_sec=0.5
             )
         else:
@@ -138,6 +119,7 @@ class VirtualWallBridge(Node):
             msg_out.data = 0.0
             self.publisher_.publish(msg_out)
             
+            # Visual feedback: Green for safe zone
             self.wall_marker.color.r = 0.0
             self.wall_marker.color.g = 1.0
             self.wall_marker.color.b = 0.0

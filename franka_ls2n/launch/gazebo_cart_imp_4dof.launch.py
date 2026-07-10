@@ -1,6 +1,5 @@
 # Launch Franka FR3 Gazebo simulation with the CartImp4DoF "solene".
 
-
 import os
 import xacro
 
@@ -14,7 +13,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-def get_robot_description( context: LaunchContext, robot_type, load_gripper, franka_hand):
+def get_robot_description(context: LaunchContext, robot_type, load_gripper, franka_hand):
     robot_type_str = context.perform_substitution(robot_type)
     load_gripper_str = context.perform_substitution(load_gripper)
     franka_hand_str = context.perform_substitution(franka_hand)
@@ -47,7 +46,6 @@ def get_robot_description( context: LaunchContext, robot_type, load_gripper, fra
     return [robot_state_publisher]
 
 
-
 def generate_launch_description() -> LaunchDescription:
 
     load_gripper = LaunchConfiguration('load_gripper')
@@ -72,9 +70,7 @@ def generate_launch_description() -> LaunchDescription:
         default_value='',
     )
 
-
-
-    #  robot_state_publisher 
+    # robot_state_publisher 
     robot_state_publisher = OpaqueFunction(
         function=get_robot_description,
         args=[robot_type, load_gripper, franka_hand],
@@ -142,6 +138,14 @@ def generate_launch_description() -> LaunchDescription:
         parameters=[{'source_list': ['joint_states'], 'rate': 30}],
     )
 
+    # Laparoscopic Camera RViz Visualization Node (Python Script)
+    camera_visualizer_node = Node(
+        package='franka_ls2n',
+        executable='camera_visualizer.py',
+        name='camera_visualizer',
+        output='screen'
+    )
+
     return LaunchDescription([
         
         load_gripper_arg,
@@ -149,12 +153,12 @@ def generate_launch_description() -> LaunchDescription:
         robot_type_arg,
         namespace_arg,
         
-
         gazebo,
         robot_state_publisher,
         rviz,
         spawn,
         joint_state_publisher,
+        camera_visualizer_node, # <-- Nodo inyectado aquí
 
         # Load joint_state_broadcaster after spawn exits
         RegisterEventHandler(
@@ -170,5 +174,4 @@ def generate_launch_description() -> LaunchDescription:
                 on_exit=[load_cartesian_impedance_controller],
             )
         ),
-
     ])

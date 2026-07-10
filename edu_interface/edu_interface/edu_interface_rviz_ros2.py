@@ -6,7 +6,7 @@ import numpy as np
 import tf_transformations
 
 from visualization_msgs.msg import Marker
-from geometry_msgs.msg import Pose
+from geometry_msgs.msg import Pose, Quaternion
 from sensor_msgs.msg import JointState, Imu
 
 class EduInterfaceRvizRos2(Node):
@@ -14,16 +14,20 @@ class EduInterfaceRvizRos2(Node):
     def __init__(self):  
         super().__init__('edu_interface_rviz')
         self.rate_hz = 100.0
-        self.z = 0.284
+        self.z = 0.0
 
         self.imu_data = Imu()
         self.imu_data.orientation.w = 1.0
+
+        # Base orientation management
+        self.base_orientation_fixed = False
+        self.initial_base_orientation = Quaternion()
+        self.initial_base_orientation.w = 1.0
 
         # Subscribers
         self.lpms_sub = self.create_subscription(
             Imu, "imu", self.imu_callback, 10)
         
-        # Changed to listen to the bounded physical state
         self.dis_sub = self.create_subscription(
             JointState, "interface_physical_state", self.dis_callback, 10)
 
@@ -79,25 +83,31 @@ class EduInterfaceRvizRos2(Node):
 
     def imu_callback(self, msg: Imu):
         self.imu_data = msg
+        
+        # Lock initial IMU orientation for the base
+        if not self.base_orientation_fixed:
+            self.initial_base_orientation = msg.orientation
+            self.base_orientation_fixed = True
+            self.get_logger().info("Base orientation successfully locked to initial IMU state.")
 
     def dis_callback(self, msg: JointState):
-        self.z = 0.144 + msg.position[0]
+        self.z = msg.position[0]
     
     def update_visuals(self):
         now = self.get_clock().now().to_msg()
 
-        # 1. Base Frame
+        # 1. Base Frame (Uses fixed initial IMU orientation)
         self.marker3.header.stamp = now
         self.marker3.pose.position.x = 0.0
         self.marker3.pose.position.y = 0.0
         self.marker3.pose.position.z = 0.0
-        self.marker3.pose.orientation.x = 0.0
-        self.marker3.pose.orientation.y = 0.0
-        self.marker3.pose.orientation.z = 0.0
-        self.marker3.pose.orientation.w = 1.0
+        self.marker3.pose.orientation.x = self.initial_base_orientation.x
+        self.marker3.pose.orientation.y = self.initial_base_orientation.y
+        self.marker3.pose.orientation.z = self.initial_base_orientation.z
+        self.marker3.pose.orientation.w = self.initial_base_orientation.w
         self.marker_base_frame_pub.publish(self.marker3)
         
-        # 2. Body Frame
+        # 2. Body Frame (Follows IMU real-time)
         self.marker.header.stamp = now
         self.marker.pose.position.x = 0.0
         self.marker.pose.position.y = 0.0
@@ -108,11 +118,18 @@ class EduInterfaceRvizRos2(Node):
         self.marker.pose.orientation.w = self.imu_data.orientation.w
         self.marker_pub.publish(self.marker)
 
-        # 3. Tool Frame
+        # 3. Tool Frame (Corrected offset and Z-displacement)
         self.pose1 = self.marker.pose
-        self.pose2.position.y = self.z
+        
+        # Compensate for initial DAE offset from Blender
+        self.pose2.position.y = self.z 
+        
+        self.pose2.orientation.x = 0.0
+        self.pose2.orientation.y = 0.0
+        self.pose2.orientation.z = 0.0
         self.pose2.orientation.w = 1.0
 
+        # Matrix transformations
         pose1_matrix = tf_transformations.quaternion_matrix([
             self.pose1.orientation.x,
             self.pose1.orientation.y,
@@ -133,6 +150,7 @@ class EduInterfaceRvizRos2(Node):
         pose2_matrix[1, 3] = self.pose2.position.y
         pose2_matrix[2, 3] = self.pose2.position.z
 
+        # Apply body rotation to tool displacement
         transformed_matrix = np.dot(pose1_matrix, pose2_matrix)
 
         self.marker2.header.stamp = now

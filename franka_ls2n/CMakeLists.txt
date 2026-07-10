@@ -30,7 +30,6 @@ add_library(
         ${PROJECT_NAME}
         SHARED
         src/cart_imp_4dof.cpp
-        src/cart_imp_kdl_6dof.cpp
 )
 
 target_include_directories(
@@ -85,6 +84,7 @@ install(
 
 install(PROGRAMS
   scripts/interactive_marker.py
+  scripts/camera_visualizer.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

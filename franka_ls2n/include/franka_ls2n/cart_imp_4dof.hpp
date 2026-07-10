@@ -32,14 +32,14 @@
 #include <rclcpp/rclcpp.hpp>
 #include "sensor_msgs/msg/joint_state.hpp"
 #include "sensor_msgs/msg/imu.hpp"
+#include "geometry_msgs/msg/pose_stamped.hpp" // Required for external RViz Python script
 
 using CallbackReturn =
     rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
 
 namespace franka_controllers {
 
-class CartImp4DoF
-    : public controller_interface::ControllerInterface {
+class CartImp4DoF : public controller_interface::ControllerInterface {
 public:
   controller_interface::InterfaceConfiguration command_interface_configuration() const override;
   controller_interface::InterfaceConfiguration state_interface_configuration() const override;
@@ -49,94 +49,63 @@ public:
   CallbackReturn on_activate(const rclcpp_lifecycle::State&) override;
 
 private:
-  // Cinématique
+  // Kinematics and error computation
   void updateJointStates();
   Eigen::Affine3d            getForwardKinematics(const Eigen::Matrix<double,7,1>& q);
   Eigen::Matrix<double,6,7>  getJacobian         (const Eigen::Matrix<double,7,1>& q);
+  Eigen::Matrix<double,6,1>  poseError           (const Eigen::Affine3d& desired,
+                                                  const Eigen::Affine3d& current);
 
-  // Calcul de l'erreur cartésienne 6D (position + orientation)
-  Eigen::Matrix<double,6,1>  poseError(const Eigen::Affine3d& desired,
-                                       const Eigen::Affine3d& current);
-
-  // Callback commande
+  // ROS Callbacks
   void interfaceStateCallback(const sensor_msgs::msg::JointState::SharedPtr msg);
   void imuCallback           (const sensor_msgs::msg::Imu::SharedPtr msg);
 
-  // ROS
+  // ROS Infrastructure
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr sub_cmd_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr        sub_imu_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pub_tcp_pose_;
 
   std::string robot_type_;
   const int   num_joints = 7;
 
-  // États articulaires
+  // Joint states
   Eigen::Matrix<double,7,1> q_;
   Eigen::Matrix<double,7,1> dq_;
-  Eigen::Matrix<double,7,1> q_nullspace_;  // config de repos pour null-space
+  Eigen::Matrix<double,7,1> q_nullspace_;  // Rest configuration for null-space control
 
-  // Pose cible (mise à jour par les commandes)
+  // Cartesian targets
   Eigen::Affine3d desired_pose_;
+  Eigen::Affine3d pose_des_init_;          // Base reference pose captured at initialization
 
-  // Gains (chargés depuis YAML)
-  Eigen::Matrix<double,6,6> K_;  // raideur cartésienne
-  Eigen::Matrix<double,6,6> D_;  // amortissement cartésien
+  // Impedance gains
+  Eigen::Matrix<double,6,6> K_;            // Cartesian stiffness
+  Eigen::Matrix<double,6,6> D_;            // Cartesian damping
 
-// Gains null-space
+  // Null-space gains
   const double k_ns_ = 15.0;
   const double d_ns_ = 2.0 * std::sqrt(k_ns_);
 
-  // Initialisation
+  // Initialization and lifecycle
   bool initialized_  = false;
   int  init_counter_ = 0;
   const int wait_cycles_ = 1000;
 
+  // Thread safety
+  std::mutex cmd_mutex_;
+  bool       has_cmd_ = false;
 
-  // ── Pose de référence (capturée à l'init, ne change plus jamais) ──
-  Eigen::Affine3d  pose_des_init_;
-
-  // ── Accumulateurs de commande ──
-  //double           accumulated_dz_  {0.0};
-  Eigen::Quaterniond q_accumulated_ {Eigen::Quaterniond::Identity()};
-
-  // Anti-doublons : on ignore toute commande arrivant dans les N secondes
-  // suivant la dernière acceptée (--once envoie plusieurs messages)
-  //std::chrono::steady_clock::time_point last_cmd_time_;
-  //const double lockout_s_ = 3.0;
-  std::mutex   cmd_mutex_;
-
-  // Commande en attente
-  bool   has_cmd_     = false;
-
-  //COMMENTE AUJD POUR TEST POUR ROTATION
-  // double cmd_dz_      = 0.0;
-  // double cmd_drx_     = 0.0;
-  // double cmd_dry_     = 0.0;
-  // double cmd_drz_     = 0.0;
-  //----------------AJOUT AUJD ----------------------
-  double             active_dz_  {0.0};
-  Eigen::Quaterniond active_dq_  {Eigen::Quaterniond::Identity()};
-  bool imu_initialized_ = false;
-  Eigen::Quaterniond q_imu_init_;
-  //nouveaux angles
-  double active_drx_ {0.0};
-  double active_dry_ {0.0};
-  double active_drz_ {0.0};
-
-  // Garder cmd_* uniquement pour les logs
-  double cmd_dz_  {0.0};
-  double cmd_drx_ {0.0};
-  double cmd_dry_ {0.0};
-  double cmd_drz_ {0.0};
-
-  // Filtro de velocidad
-  Eigen::Matrix<double,6,1> Xdot_filtered_;
-
-  // Consignas para X e Y (listas para cuando las conectes en el futuro)
+  // Teleoperation inputs (Joystick translation)
   double cmd_dx_ {0.0};
   double cmd_dy_ {0.0};
+  double cmd_dz_ {0.0};
 
-  //------------------------------------------------------
-  sensor_msgs::msg::Imu imu_msg_;
+  // Teleoperation inputs (IMU orientation)
+  bool               imu_initialized_ = false;
+  Eigen::Quaterniond q_imu_init_;
+  Eigen::Quaterniond active_dq_ {Eigen::Quaterniond::Identity()};
+
+  // Signal processing
+  Eigen::Matrix<double,6,1> Xdot_filtered_;
 };
 
 }  // namespace franka_controllers
