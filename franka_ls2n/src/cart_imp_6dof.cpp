@@ -142,6 +142,12 @@ CallbackReturn CartImp6DoF::on_configure(const rclcpp_lifecycle::State&) {
   pub_tcp_pose_ = get_node()->create_publisher<geometry_msgs::msg::PoseStamped>(
       "/franka_tcp_pose", 10);
 
+  // Real (measured) TOOL TIP pose — includes the camera offset, unlike
+  // /franka_tcp_pose (flange only). For any node that needs where the tip
+  // actually is, e.g. the haptic virtual wall.
+  pub_tip_pose_ = get_node()->create_publisher<geometry_msgs::msg::PoseStamped>(
+      "/franka_tip_pose", 10);
+
   // RCM point, for RViz visualization (only meaningful once captured,
   // right after verticalization completes).
   pub_rcm_position_ = get_node()->create_publisher<geometry_msgs::msg::PointStamped>(
@@ -312,7 +318,12 @@ controller_interface::return_type CartImp6DoF::update(
   delta_pose_d_ = rateLimitPose(delta_pose_d_, desired_pose_, max_trans_step, max_angle_step);
 
   // ---- CARTESIAN IMPEDANCE CONTROL LAW (acts on the TOOL TIP) -------
-  KinematicsResult tip = computeTipKinematics(q_);
+  // Flange kinematics computed ONCE per cycle here — reused below both to
+  // derive the tip (for the control law) and for telemetry, instead of
+  // walking the DH chain twice (once inside computeTipKinematics, once
+  // again separately for /franka_tcp_pose) as before.
+  KinematicsResult flange = computeKinematics(q_);
+  KinematicsResult tip    = computeTipFromFlange(flange);
   const Eigen::Affine3d&            X_cur = tip.pose;
   const Eigen::Matrix<double,6,7>&  J     = tip.jacobian;
 
@@ -336,11 +347,11 @@ controller_interface::return_type CartImp6DoF::update(
 
   tau += tau_null;
 
-  // ---- TELEMETRY (still the FLANGE pose, unchanged) ------------
-  KinematicsResult flange = computeKinematics(q_);
+  // ---- TELEMETRY (FLANGE pose, reused from above — not recomputed) ----
   geometry_msgs::msg::PoseStamped pose_msg;
   pose_msg.header.stamp = get_node()->now();
   pose_msg.header.frame_id = robot_type_ + "_link0";
+
 
   pose_msg.pose.position.x = flange.pose.translation().x();
   pose_msg.pose.position.y = flange.pose.translation().y();
@@ -353,6 +364,21 @@ controller_interface::return_type CartImp6DoF::update(
   pose_msg.pose.orientation.w = q_msg.w();
 
   pub_tcp_pose_->publish(pose_msg);
+
+  // Real TOOL TIP pose (reuses `tip`, already computed above for the
+  // impedance law — includes the camera offset, unlike the flange pose).
+  geometry_msgs::msg::PoseStamped tip_msg;
+  tip_msg.header.stamp = pose_msg.header.stamp;
+  tip_msg.header.frame_id = pose_msg.header.frame_id;
+  tip_msg.pose.position.x = X_cur.translation().x();
+  tip_msg.pose.position.y = X_cur.translation().y();
+  tip_msg.pose.position.z = X_cur.translation().z();
+  Eigen::Quaterniond q_tip(X_cur.linear());
+  tip_msg.pose.orientation.x = q_tip.x();
+  tip_msg.pose.orientation.y = q_tip.y();
+  tip_msg.pose.orientation.z = q_tip.z();
+  tip_msg.pose.orientation.w = q_tip.w();
+  pub_tip_pose_->publish(tip_msg);
 
   if (phase_ == OperationPhase::TELEOP) {
     geometry_msgs::msg::PointStamped rcm_msg;

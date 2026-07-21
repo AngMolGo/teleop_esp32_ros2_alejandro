@@ -73,6 +73,7 @@ class CartImp6DoF : public controller_interface::ControllerInterface {
   // Kinematics and error computation
   void updateJointStates();
   KinematicsResult          computeKinematics(const Eigen::Matrix<double,7,1>& q);
+  KinematicsResult          computeTipFromFlange(const KinematicsResult& flange);
   KinematicsResult          computeTipKinematics(const Eigen::Matrix<double,7,1>& q);
   Eigen::Matrix<double,6,1> poseError(const Eigen::Affine3d& desired,
                                        const Eigen::Affine3d& current);
@@ -89,6 +90,7 @@ class CartImp6DoF : public controller_interface::ControllerInterface {
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr sub_cmd_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr        sub_imu_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pub_tcp_pose_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pub_tip_pose_;
   rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr pub_rcm_position_;
 
   std::string robot_type_;
@@ -109,7 +111,12 @@ class CartImp6DoF : public controller_interface::ControllerInterface {
   // per cycle, so abrupt IMU/joystick jumps don't outrun what the impedance
   // gains can actually track (avoids mid-trajectory deviation from the RCM
   // constraint even though start/end points match).
-  const double dx_max_     = 0.15;                  // m/s
+  // Translation is loosened well above the impedance controller's real
+  // tracking bandwidth (i.e. effectively unlimited) — the RCM jump problem
+  // was caused by ORIENTATION swings (IMU pivoting via the lever arm), not
+  // translation. Keeping translation snappy avoids delaying the haptic
+  // wall, which reacts to the tip's real (tracked) position.
+  const double dx_max_     = 2.0;                    // m/s
   const double dtheta_max_ = 45.0 * M_PI / 180.0;    // rad/s
 
   // ---- Tool offset (flange -> laparoscopic camera tip) -----------
@@ -125,7 +132,7 @@ class CartImp6DoF : public controller_interface::ControllerInterface {
   // value once the pelvic trainer fixture is available. rcm_ref_depth_
   // is re-calibrated to 0 by Button C; rcm_ref_depth_initial_ never
   // changes, and is what Reset restores.
-  const double rcm_ref_depth_initial_ = 0.20;
+  const double rcm_ref_depth_initial_ = 0.15;
   double rcm_ref_depth_ = rcm_ref_depth_initial_;
 
   OperationPhase   phase_ = OperationPhase::VERTICALIZING;

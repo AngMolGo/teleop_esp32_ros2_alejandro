@@ -58,18 +58,18 @@ KinematicsResult CartImp6DoF::computeKinematics(
   return result;
 }
 
-// Forward kinematics + Jacobian at the CAMERA TIP, derived from the flange
-// result via the fixed tool offset T_tool_.
+// Forward kinematics + Jacobian at the CAMERA TIP, derived from an
+// ALREADY-COMPUTED flange result (avoids re-walking the DH chain when the
+// caller already has `flange` from computeKinematics(), e.g. once per
+// control cycle instead of twice).
 //
 // Position:  p_tip = p_flange + R_flange * T_tool_.translation()
 // Rotation:  R_tip = R_flange * T_tool_.linear()
 // Jacobian:  rigid-body offset by r = p_tip - p_flange
 //            v_tip     = v_flange + omega x r  =>  J_tip_lin = J_lin - skew(r)*J_ang
 //            omega_tip = omega_flange           =>  J_tip_ang = J_ang
-KinematicsResult CartImp6DoF::computeTipKinematics(
-    const Eigen::Matrix<double,7,1>& q) {
-
-  KinematicsResult flange = computeKinematics(q);
+KinematicsResult CartImp6DoF::computeTipFromFlange(
+    const KinematicsResult& flange) {
 
   KinematicsResult tip;
   tip.pose = flange.pose * T_tool_;
@@ -82,6 +82,16 @@ KinematicsResult CartImp6DoF::computeTipKinematics(
   tip.jacobian.block<3,7>(3,0) = flange.jacobian.block<3,7>(3,0);
 
   return tip;
+}
+
+// Convenience wrapper for one-shot call sites (verticalization capture,
+// Button C recalibration) that don't already have a flange result handy.
+// The per-cycle control loop should call computeKinematics() once and use
+// computeTipFromFlange() directly instead, to avoid walking the DH chain
+// twice per cycle.
+KinematicsResult CartImp6DoF::computeTipKinematics(
+    const Eigen::Matrix<double,7,1>& q) {
+  return computeTipFromFlange(computeKinematics(q));
 }
 
 }  // namespace franka_controllers
