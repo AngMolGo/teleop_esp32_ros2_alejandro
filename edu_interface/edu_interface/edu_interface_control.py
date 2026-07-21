@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import math
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float64, Float64MultiArray
@@ -15,22 +16,23 @@ class EduInterfaceControl(Node):
         self.joystick_active = False
         self.force_franka = 0.0
         self.torque_value = 0.0
-        
+
         self.raw_pos = 0.0
         self.vel = 0.0
         self.effort = 0.0
-        
+
         self.homing_done = False
-        self.odrive_connected = False      
+        self.odrive_connected = False
         self.pos_offset = 0.0
         self.last_pos_for_homing = 0.0
-        
-        self.homing_phase = 0          
-        self.homing_start_time = 0.0   
-        self.homing_stop_time = 0.0    
+
+        self.homing_phase = 0
+        self.homing_start_time = 0.0
+        self.homing_stop_time = 0.0
 
         self.max_travel = 0.135
         self.last_button_b = 0
+        self.last_button_c = 0
 
         self.current_pos_adjusted = 0.0
         self.virtual_pos = 0.0
@@ -44,6 +46,11 @@ class EduInterfaceControl(Node):
         self.max_joy_velocity = 0.33
         self.last_time = time.time()
 
+        # Software workspace limit (world XY plane), starting point derived from the
+        # FR3 ISO 9283 certified workspace cube (0.4 x 0.4 x 0.4 m). Conservative
+        # starting value — tune upward based on empirical tracking-error tests.
+        self.max_xy_radius = 0.12
+
         self.hardware_active = False
 
         self.cli_switch = self.create_client(
@@ -51,16 +58,16 @@ class EduInterfaceControl(Node):
 
         self.force_franka_sub = self.create_subscription(
             Float64, 'force_franka', self.force_franka_callback, 10)
-            
+
         self.joy_sub = self.create_subscription(
             Joy, 'joy', self.joy_callback, 10)
-            
+
         self.joint_state_sub = self.create_subscription(
             JointState, '/odrive/joint_states', self.joint_state_callback, 10)
 
         self.effort_cmd_pub = self.create_publisher(
             Float64MultiArray, '/odrive/effort_controller/commands', 10)
-            
+
         self.franka_msg_pub = self.create_publisher(
             JointState, 'interface_state', 10)
 
@@ -85,6 +92,16 @@ class EduInterfaceControl(Node):
         req.strictness = SwitchController.Request.STRICT
         self.cli_switch.call_async(req)
         self.hardware_active = target_state
+
+    def clamp_xy_radius(self):
+        # Clamp the combined (virtual_x, virtual_y) vector to a circular workspace
+        # limit instead of clamping each axis independently, since a square clamp
+        # would allow diagonal combinations that exceed the arm's real reach.
+        dist = math.hypot(self.virtual_x, self.virtual_y)
+        if dist > self.max_xy_radius:
+            scale = self.max_xy_radius / dist
+            self.virtual_x *= scale
+            self.virtual_y *= scale
 
     def joy_callback(self, msg: Joy):
         # Continuous tracking for Button A (Z-Axis Transmission Control)
@@ -125,23 +142,35 @@ class EduInterfaceControl(Node):
             current_button_b = msg.buttons[1]
             if current_button_b == 1 and self.last_button_b == 0:
                 self.get_logger().warn('Reset triggered.')
-                
+
                 self.joy_v_x = 0.0
                 self.joy_v_y = 0.0
                 self.virtual_x = 0.0
                 self.virtual_y = 0.0
                 self.virtual_pos = 0.0
                 self.clutch_offset = 0.0
-                
+
                 reset_msg = JointState()
                 reset_msg.header.stamp = self.get_clock().now().to_msg()
                 reset_msg.name = ["RESET"]
                 reset_msg.position = [self.virtual_pos, self.virtual_x, self.virtual_y]
                 self.franka_msg_pub.publish(reset_msg)
-                
+
                 self.interface = 'OFF'
                 self.joystick_active = False
             self.last_button_b = current_button_b
+
+        # RCM Z recalibration using Button C (rising edge, one-shot):
+        # touch the tip to the incision point, then press C.
+        if len(msg.buttons) > 2:
+            current_button_c = msg.buttons[2]
+            if current_button_c == 1 and self.last_button_c == 0:
+                self.get_logger().warn('RCM Z recalibration triggered.')
+                rcm_msg = JointState()
+                rcm_msg.header.stamp = self.get_clock().now().to_msg()
+                rcm_msg.name = ["SET_RCM_Z"]
+                self.franka_msg_pub.publish(rcm_msg)
+            self.last_button_c = current_button_c
 
         # Process joystick inputs only when active
         if len(msg.axes) > 1 and self.joystick_active:
@@ -167,7 +196,7 @@ class EduInterfaceControl(Node):
             idx = msg.name.index("cart_axis")
             if idx < len(msg.position):
                 self.raw_pos = msg.position[idx]
-                self.odrive_connected = True 
+                self.odrive_connected = True
             if idx < len(msg.velocity):
                 self.vel = msg.velocity[idx]
             if idx < len(msg.effort):
@@ -185,7 +214,7 @@ class EduInterfaceControl(Node):
 
         if self.homing_phase == 0:
             self.set_hardware_controller(True)
-            self.publish_effort_command(0.06) 
+            self.publish_effort_command(0.06)
             self.homing_start_time = current_time
             self.homing_phase = 1
             return
@@ -200,8 +229,8 @@ class EduInterfaceControl(Node):
                 if self.homing_stop_time == 0.0:
                     self.homing_stop_time = current_time
                 elif (current_time - self.homing_stop_time) > 0.5:
-                    self.publish_effort_command(0.0) 
-                    self.pos_offset = self.raw_pos   
+                    self.publish_effort_command(0.0)
+                    self.pos_offset = self.raw_pos
                     self.homing_done = True
                     self.set_hardware_controller(False)
                     self.get_logger().info('Homing complete! ODrive released.')
@@ -216,7 +245,7 @@ class EduInterfaceControl(Node):
 
         if not self.homing_done:
             self.process_homing()
-            return 
+            return
 
         raw_travel_m = ((self.raw_pos - self.pos_offset) * 25) / 1000.0
         self.current_pos_adjusted = self.max_travel + raw_travel_m
@@ -236,6 +265,8 @@ class EduInterfaceControl(Node):
         if self.joystick_active:
             self.virtual_x += self.joy_v_x * dt
             self.virtual_y += self.joy_v_y * dt
+            # Enforce the ISO 9283 workspace-derived XY limit after integrating
+            self.clamp_xy_radius()
 
         rviz_msg = JointState()
         rviz_msg.header.stamp = self.get_clock().now().to_msg()
@@ -246,14 +277,18 @@ class EduInterfaceControl(Node):
         self.rviz_msg_pub.publish(rviz_msg)
 
         state_msg = JointState()
-        state_msg.header.stamp = self.get_clock().now().to_msg() 
-        state_msg.name = ["state"] 
+        state_msg.header.stamp = self.get_clock().now().to_msg()
+        state_msg.name = ["state"]
         state_msg.position = [self.virtual_pos, self.virtual_x, self.virtual_y]
         state_msg.velocity = [self.vel, self.joy_v_x, self.joy_v_y]
-        state_msg.effort = [self.effort, 0.0, 0.0]
-            
-        if self.interface == 'ON' or self.joystick_active:
-            self.franka_msg_pub.publish(state_msg)
+        # effort[1] carries the Button D (joystick active) flag so the
+        # controller can detect its release edge to freeze the RCM X,Y.
+        state_msg.effort = [self.effort, 1.0 if self.joystick_active else 0.0, 0.0]
+
+        # Published every cycle now (not gated by interface/joystick state)
+        # so the controller always receives the current joystick_active
+        # flag and never misses the release edge.
+        self.franka_msg_pub.publish(state_msg)
 
         need_haptics = (self.interface == 'ON' and abs(self.torque_value) > 0.001)
         self.set_hardware_controller(need_haptics)

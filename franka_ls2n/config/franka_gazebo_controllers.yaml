@@ -6,8 +6,8 @@
       joint_state_broadcaster:
         type: joint_state_broadcaster/JointStateBroadcaster
 
-      cart_imp_4dof:
-        type: franka_controllers/CartImp4DoF
+      cart_imp_6dof:
+        type: franka_controllers/CartImp6DoF
 
       joint_position_example_controller:
         type: franka_example_controllers/JointPositionExampleController
@@ -16,7 +16,7 @@
         type: franka_controllers/CartImpKDL6DoF
 
 /**:
-  cart_imp_4dof:
+  cart_imp_6dof:
     ros__parameters:
       robot_type: fr3
       cartesian_stiffness: [400.0, 400.0, 400.0, 30.0, 30.0, 30.0]

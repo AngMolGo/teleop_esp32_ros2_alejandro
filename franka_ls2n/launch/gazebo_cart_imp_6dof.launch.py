@@ -1,4 +1,4 @@
-# Launch Franka FR3 Gazebo simulation with the CartImp4DoF "solene".
+# Launch Franka FR3 Gazebo simulation with the CartImp6DoF "solene".
 
 import os
 import xacro
@@ -124,7 +124,7 @@ def generate_launch_description() -> LaunchDescription:
         cmd=[
             'ros2', 'control', 'load_controller',
             '--set-state', 'active',
-            'cart_imp_4dof',
+            'cart_imp_6dof',
         ],
         output='screen',
     )

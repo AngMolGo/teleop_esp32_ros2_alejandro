@@ -29,7 +29,7 @@ find_package(franka_example_controllers REQUIRED)
 add_library(
         ${PROJECT_NAME}
         SHARED
-        src/cart_imp_4dof.cpp
+        src/cart_imp_6dof.cpp
 )
 
 target_include_directories(

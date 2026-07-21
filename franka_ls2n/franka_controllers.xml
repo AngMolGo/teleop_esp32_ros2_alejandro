@@ -1,18 +1,11 @@
 <library path="franka_ls2n">
 
-    <class name="franka_controllers/CartImp4DoF"
-         type="franka_controllers::CartImp4DoF"
+    <class name="franka_controllers/CartImp6DoF"
+         type="franka_controllers::CartImp6DoF"
          base_class_type="controller_interface::ControllerInterface">
         <description>
             Solene Cartesian Impedance Controller
         </description>
     </class>
 
-    <class name="franka_controllers/CartImpKDL6DoF"
-         type="franka_controllers::CartImpKDL6DoF"
-         base_class_type="controller_interface::ControllerInterface">
-        <description>
-            Coro Cartesian Impedance Controller using KDL
-        </description>
-    </class>
 </library>
