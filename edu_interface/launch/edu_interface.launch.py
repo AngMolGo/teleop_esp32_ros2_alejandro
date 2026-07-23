@@ -71,9 +71,9 @@ def generate_launch_description():
     )
 
     imu_node = Node(
-        package='imu_joy_can',
-        executable='imu_joy_node',
-        name='imu_joy_node_can',
+        package='teleop_can_bridge',
+        executable='teleop_can_bridge',
+        name='teleop_can_bridge',
         output='screen',
     )
 

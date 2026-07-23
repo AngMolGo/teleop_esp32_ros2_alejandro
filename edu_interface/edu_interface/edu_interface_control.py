@@ -74,7 +74,7 @@ class EduInterfaceControl(Node):
         self.rviz_msg_pub = self.create_publisher(
             JointState, 'interface_physical_state', 10)
 
-        self.timer = self.create_timer(1.0 / 300.0, self.update_loop)
+        self.timer = self.create_timer(1.0 / 1000.0, self.update_loop)
         self.get_logger().info('Waiting for ODrive...')
 
     def set_hardware_controller(self, target_state: bool):
