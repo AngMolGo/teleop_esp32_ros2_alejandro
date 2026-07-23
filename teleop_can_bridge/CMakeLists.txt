@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.8)
-project(imu_joy_can)
+project(teleop_can_bridge)
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
@@ -19,10 +19,10 @@ install(DIRECTORY
 )
 
 
-add_executable(imu_joy_node src/imu_joy_node.cpp)
-ament_target_dependencies(imu_joy_node rclcpp sensor_msgs)
+add_executable(teleop_can_bridge src/teleop_can_bridge.cpp)
+ament_target_dependencies(teleop_can_bridge rclcpp sensor_msgs)
 
-install(TARGETS imu_joy_node DESTINATION lib/${PROJECT_NAME})
+install(TARGETS teleop_can_bridge DESTINATION lib/${PROJECT_NAME})
 
 install(PROGRAMS
   scripts/imu_rviz.py

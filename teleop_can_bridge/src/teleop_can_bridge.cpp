@@ -1,6 +1,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
-#include <sensor_msgs/msg/joy.hpp>  
+#include <sensor_msgs/msg/joy.hpp>
+#include <std_msgs/msg/float64.hpp>
 
 #include <linux/can.h>
 #include <linux/can/raw.h>
@@ -18,10 +19,12 @@ static constexpr uint32_t CAN_ID_JOYSTICK  = 0x102;                  // 2. ID de
 
 class RobotCanReceiverNode : public rclcpp::Node {
 public:
-  RobotCanReceiverNode() : Node("robot_can_receiver") {
+  RobotCanReceiverNode() : Node("teleop_can_bridge") {
 
-    imu_pub_ = create_publisher<sensor_msgs::msg::Imu>("imu", 10);
-    joy_pub_ = create_publisher<sensor_msgs::msg::Joy>("joy", 10); // 4. Publisher de Joy
+    imu_pub_     = create_publisher<sensor_msgs::msg::Imu>("imu", 10);
+    joy_pub_     = create_publisher<sensor_msgs::msg::Joy>("joy", 10); // 4. Publisher de Joy
+    trigger_pub_ = create_publisher<std_msgs::msg::Float64>(
+        "/trigger", 10); // 5. Publisher del gatillo (AS5048B), 0-100%
 
     sock_ = socket(PF_CAN, SOCK_RAW, CAN_RAW);
     if (sock_ < 0) {
@@ -56,7 +59,7 @@ public:
       [this]() { readFrames(); }
     );
 
-    RCLCPP_INFO(get_logger(), "CAN Receiver multiplexado listo en can0 (IMU + Joystick)");
+    RCLCPP_INFO(get_logger(), "CAN Receiver multiplexado listo en can0 (IMU + Joystick + Trigger)");
   }
 
   ~RobotCanReceiverNode() { if (sock_ >= 0) close(sock_); }
@@ -126,10 +129,20 @@ private:
     }
 
     joy_pub_->publish(msg);
+
+    // Byte 7: trigger del encoder AS5048B (0-100%, ya escalado en el ESP32).
+    // Solo presente si el frame trae 8 bytes (data_length_code=8 en el
+    // firmware); con firmware antiguo (7 bytes) simplemente no se publica.
+    if (frame.can_dlc >= 8) {
+      auto trigger_msg = std_msgs::msg::Float64{};
+      trigger_msg.data = static_cast<double>(frame.data[7]);
+      trigger_pub_->publish(trigger_msg);
+    }
   }
 
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_pub_;
   rclcpp::Publisher<sensor_msgs::msg::Joy>::SharedPtr joy_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr trigger_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
   
   int sock_{-1};

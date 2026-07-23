@@ -1,11 +1,23 @@
 #include "DFRobot_BNO055.h"
 #include "Wire.h"
-#include "driver/twai.h"   // ESP32 built-in CAN (TWAI) driver
+#include "driver/twai.h"   
 #include "JoystickHandle.h"
+#include "ams_as5048b.h"   
 
 // ── BNO055 — Wire (SDA=8, SCL=9) ─────────────────────────────────────────────
 typedef DFRobot_BNO055_IIC    BNO;
 BNO   bno(&Wire, 0x28);
+
+// ── AS5048B trigger encoder — SHARES the BNO055's Wire bus (SDA=8, SCL=9) ───
+#define AS5048B_ADDR 0x44
+AMS_AS5048B triggerEncoder(AS5048B_ADDR);
+
+// Calibration: raw 14-bit angle (0-16383) at each end of travel.
+// TODO: calibrate before first real use — temporarily log
+// triggerEncoder.angleR(U_RAW, true) to Serial, move the trigger to each end,
+// and set these two constants from the observed values.
+#define TRIGGER_RAW_RELEASED  0      // raw angle when fully released -> 0%
+#define TRIGGER_RAW_PRESSED   16000 // raw angle when fully pressed  -> 100%
 
 // ── Joystick — Wire1 (SDA=6, SCL=6) ──────────────────────────────────────────
 #define JOY_SDA 5
@@ -39,12 +51,25 @@ bool sendQuatFrame(uint8_t cmd_id, float a, float b) {
   return (twai_transmit(&msg, pdMS_TO_TICKS(10)) == ESP_OK);
 }
 
-bool sendJoyData() {
+// Maps a raw 14-bit encoder angle to a 0-100 trigger percentage, using the
+// two calibrated endpoints. Clamps to [0,100] so out-of-range readings
+// (noise, or the trigger resting slightly past an endpoint) saturate instead
+// of wrapping or going negative.
+uint8_t triggerPercentFromRaw(uint16_t raw) {
+  long span = (long)TRIGGER_RAW_PRESSED - (long)TRIGGER_RAW_RELEASED;
+  if (span == 0) return 0; 
+  long pct = ((long)raw - (long)TRIGGER_RAW_RELEASED) * 100 / span;
+  if (pct < 0)   pct = 0;
+  if (pct > 100) pct = 100;
+  return (uint8_t)pct;
+}
+
+bool sendJoyData(uint8_t trigger_pct) {
   twai_message_t msg;
   msg.identifier       = CAN_ID_JOYSTICK;
   msg.extd             = 0;
   msg.rtr              = 0;
-  msg.data_length_code = 7;
+  msg.data_length_code = 8;  // was 7 — byte 7 now carries the trigger
   msg.data[0] = myJoystick.AnalogRead_X();
   msg.data[1] = myJoystick.AnalogRead_Y();
   msg.data[2] = myJoystick.Get_Button_Status(BUTTON_A);
@@ -52,6 +77,7 @@ bool sendJoyData() {
   msg.data[4] = myJoystick.Get_Button_Status(BUTTON_C);
   msg.data[5] = myJoystick.Get_Button_Status(BUTTON_D);
   msg.data[6] = myJoystick.Get_Button_Status(BUTTON_OK);
+  msg.data[7] = trigger_pct;
   return (twai_transmit(&msg, pdMS_TO_TICKS(10)) == ESP_OK);
 }
 
@@ -70,6 +96,12 @@ void printLastOperateStatus(BNO::eStatus_t eStatus) {
 // ── Setup ─────────────────────────────────────────────────────────────────────
 void setup() {
   Serial.begin(115200);
+
+  // triggerEncoder.begin() calls Wire.begin() internally (no pins) since the
+  // library defines USE_WIREBEGIN_ENABLED — called BEFORE our explicit
+  // Wire.begin(8, 9) below, so the real pin assignment (shared with the
+  // BNO055) wins and takes effect afterward.
+  triggerEncoder.begin();
 
   Wire.begin(8, 9);
 
@@ -111,7 +143,13 @@ void loop() {
   ok &= sendQuatFrame(CMD_QUAT_ZW, quat.z, quat.w);
   delayMicroseconds(150);
 
-  ok &= sendJoyData();
+  uint16_t trigger_raw = (uint16_t) triggerEncoder.angleR(U_RAW, true);
+  uint8_t  trigger_pct  = triggerPercentFromRaw(trigger_raw);
+
+  // Uncomment while calibrating TRIGGER_RAW_RELEASED / TRIGGER_RAW_PRESSED:
+  //  Serial.println(trigger_raw);
+
+  ok &= sendJoyData(trigger_pct);
   delayMicroseconds(150);
 
   if (!ok) Serial.println("CAN send error");
