@@ -16,6 +16,9 @@ class EduInterfaceControl(Node):
         self.joystick_active = False
         self.force_franka = 0.0
         self.torque_value = 0.0
+        # Constant feedforward torque counteracting the rail's weight —
+        # tune empirically (see update_loop). 0.0 = no compensation yet.
+        self.gravity_comp_torque = 0.01
 
         self.raw_pos = 0.0
         self.vel = 0.0
@@ -74,6 +77,9 @@ class EduInterfaceControl(Node):
         self.rviz_msg_pub = self.create_publisher(
             JointState, 'interface_physical_state', 10)
 
+        # 1000 Hz — matches the controller's own control-loop rate, so the
+        # joystick/ODrive data reaches the controller (and thus the haptic
+        # wall) with less added latency than at 300 Hz.
         self.timer = self.create_timer(1.0 / 1000.0, self.update_loop)
         self.get_logger().info('Waiting for ODrive...')
 
@@ -290,13 +296,23 @@ class EduInterfaceControl(Node):
         # flag and never misses the release edge.
         self.franka_msg_pub.publish(state_msg)
 
-        need_haptics = (self.interface == 'ON' and abs(self.torque_value) > 0.001)
-        self.set_hardware_controller(need_haptics)
+        # Gravity compensation: since the trigger encoder added weight to
+        # the tool tip, the rail now sags down under its own weight. A
+        # constant feedforward torque (independent of any haptic force)
+        # counteracts that pull. This requires the effort_controller to
+        # stay permanently active — it can no longer be switched off when
+        # idle, since without it the rail would just fall again.
+        #
+        # NOTE: sign and magnitude must be found empirically — start at 0.0
+        # and increase in small steps (e.g. 0.01) while watching the rail:
+        # too little -> still sags; too much -> rail creeps/drifts upward
+        # on its own; correct value holds position roughly still at rest.
+        # If it drifts UP instead of countering the sag, flip the sign.
+        self.set_hardware_controller(True)
 
-        if need_haptics:
-            max_torque = 0.18
-            applied_torque = max(-max_torque, min(max_torque, self.torque_value))
-            self.publish_effort_command(applied_torque)
+        max_torque = 0.18
+        applied_torque = max(-max_torque, min(max_torque, self.torque_value + self.gravity_comp_torque))
+        self.publish_effort_command(applied_torque)
 
 def main(args=None):
     rclpy.init(args=args)

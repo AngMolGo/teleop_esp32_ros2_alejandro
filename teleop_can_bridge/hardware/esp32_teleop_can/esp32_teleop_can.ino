@@ -3,21 +3,145 @@
 #include "driver/twai.h"   
 #include "JoystickHandle.h"
 #include "ams_as5048b.h"   
+#include <Preferences.h>
+
+// ── Non-volatile storage for the trigger calibration ────────────────────────
+Preferences trigger_prefs;
+const char* PREFS_NAMESPACE = "trigger_cal";
+const char* PREFS_KEY_RELEASED = "released";
+const char* PREFS_KEY_PRESSED  = "pressed";
 
 // ── BNO055 — Wire (SDA=8, SCL=9) ─────────────────────────────────────────────
 typedef DFRobot_BNO055_IIC    BNO;
 BNO   bno(&Wire, 0x28);
 
 // ── AS5048B trigger encoder — SHARES the BNO055's Wire bus (SDA=8, SCL=9) ───
-#define AS5048B_ADDR 0x44
+#define AS5048B_ADDR 0x40
 AMS_AS5048B triggerEncoder(AS5048B_ADDR);
 
 // Calibration: raw 14-bit angle (0-16383) at each end of travel.
-// TODO: calibrate before first real use — temporarily log
-// triggerEncoder.angleR(U_RAW, true) to Serial, move the trigger to each end,
-// and set these two constants from the observed values.
-#define TRIGGER_RAW_RELEASED  0      // raw angle when fully released -> 0%
-#define TRIGGER_RAW_PRESSED   16000 // raw angle when fully pressed  -> 100%
+// These are now MUTABLE (not #define) so auto-calibration can update them
+// at runtime. The values below are just the fallback/last-known-good
+// starting point.
+uint16_t TRIGGER_RAW_RELEASED = 8980;  // raw angle when fully released -> 0%
+uint16_t TRIGGER_RAW_PRESSED  = 2660;  // raw angle when fully pressed  -> 100%
+
+// ── Auto-calibration (triple-press gesture) ─────────────────────────────────
+// Usage: hold the trigger still (released) for ~500ms to "arm" it, then
+// press-and-release it 3 times within a few seconds. The peak of each press
+// is recorded; on the 3rd completed press, TRIGGER_RAW_RELEASED/PRESSED are
+// updated to the observed still-point and the average peak.
+enum CalibState { CALIB_IDLE, CALIB_ARMING, CALIB_ACTIVE };
+CalibState calib_state = CALIB_IDLE;
+
+const int16_t  CALIB_MIN_SWING      = 1500;  // raw counts — minimum press depth to count as real (filters noise)
+const int16_t  CALIB_RETURN_BAND    = 100;   // raw counts — how close to "released" counts as fully let go
+const uint32_t CALIB_ARM_STILL_MS   = 500;   // must stay still this long before arming
+const uint32_t CALIB_TIMEOUT_MS     = 2000;  // whole 3-press gesture must finish within this
+const uint8_t  CALIB_PRESSES_NEEDED = 3;
+
+uint32_t calib_still_since_ms = 0;
+uint16_t calib_arm_ref_raw    = 0;
+uint32_t calib_start_ms       = 0;
+uint16_t calib_released_ref   = 0;
+bool     calib_going_away     = false;
+int16_t  calib_extreme_delta  = 0;   // signed distance from released_ref at the current press's peak
+uint16_t calib_extreme_raw    = 0;
+int32_t  calib_pressed_sum    = 0;
+uint8_t  calib_press_count    = 0;
+
+void resetCalibState() {
+  calib_state = CALIB_IDLE;
+  calib_press_count = 0;
+  calib_pressed_sum = 0;
+  calib_going_away = false;
+  calib_still_since_ms = 0;
+}
+
+// Call every loop iteration with the latest raw reading. Runs the arming +
+// 3-press detection; prints progress/results to Serial. Safe to leave
+// running continuously — normal teleoperation essentially never holds
+// perfectly still and then does exactly 3 clean full-depth presses in a row,
+// so accidental triggering during real use is unlikely in practice.
+void updateAutoCalibration(uint16_t raw) {
+  uint32_t now = millis();
+
+  if (calib_state == CALIB_IDLE) {
+    // Look for stillness to arm — track how long the reading has stayed
+    // within CALIB_RETURN_BAND of a reference sample.
+    if (calib_still_since_ms == 0 || abs((int32_t)raw - (int32_t)calib_arm_ref_raw) > CALIB_RETURN_BAND) {
+      calib_arm_ref_raw = raw;
+      calib_still_since_ms = now;
+    } else if (now - calib_still_since_ms >= CALIB_ARM_STILL_MS) {
+      calib_state = CALIB_ARMING; // transitional — immediately promoted below
+    }
+  }
+
+  if (calib_state == CALIB_ARMING) {
+    calib_released_ref = calib_arm_ref_raw;
+    calib_start_ms = now;
+    calib_press_count = 0;
+    calib_pressed_sum = 0;
+    calib_going_away = false;
+    calib_state = CALIB_ACTIVE;
+    Serial.print("Auto-calibration armed. Released ref = ");
+    Serial.println(calib_released_ref);
+  }
+
+  if (calib_state == CALIB_ACTIVE) {
+    if (now - calib_start_ms > CALIB_TIMEOUT_MS) {
+      Serial.println("Auto-calibration timed out — hold still and try again.");
+      resetCalibState();
+      return;
+    }
+
+    int16_t delta = (int16_t)raw - (int16_t)calib_released_ref;
+
+    if (!calib_going_away) {
+      // Only counts as the start of a real press if the reading moves
+      // UP from the released reference (released = lower raw value,
+      // pressed = higher raw value). A dip below the reference (noise,
+      // or accidental movement the other way) is ignored entirely.
+      if (delta > CALIB_MIN_SWING) {
+        calib_going_away = true;
+        calib_extreme_delta = delta;
+        calib_extreme_raw = raw;
+      }
+    } else {
+      if (delta > calib_extreme_delta) {
+        calib_extreme_delta = delta;
+        calib_extreme_raw = raw;
+      }
+      if (delta < CALIB_RETURN_BAND) {
+        // one full press-release cycle completed
+        calib_pressed_sum += calib_extreme_raw;
+        calib_press_count++;
+        calib_going_away = false;
+
+        Serial.print("Calibration press ");
+        Serial.print(calib_press_count);
+        Serial.print("/");
+        Serial.print(CALIB_PRESSES_NEEDED);
+        Serial.print(" — peak raw: ");
+        Serial.println(calib_extreme_raw);
+
+        if (calib_press_count >= CALIB_PRESSES_NEEDED) {
+          TRIGGER_RAW_RELEASED = calib_released_ref;
+          TRIGGER_RAW_PRESSED  = (uint16_t)(calib_pressed_sum / calib_press_count);
+
+          trigger_prefs.putUShort(PREFS_KEY_RELEASED, TRIGGER_RAW_RELEASED);
+          trigger_prefs.putUShort(PREFS_KEY_PRESSED, TRIGGER_RAW_PRESSED);
+
+          Serial.print("Auto-calibration complete (saved to flash). RELEASED=");
+          Serial.print(TRIGGER_RAW_RELEASED);
+          Serial.print(" PRESSED=");
+          Serial.println(TRIGGER_RAW_PRESSED);
+          resetCalibState();
+        }
+      }
+    }
+  }
+}
 
 // ── Joystick — Wire1 (SDA=6, SCL=6) ──────────────────────────────────────────
 #define JOY_SDA 5
@@ -57,8 +181,23 @@ bool sendQuatFrame(uint8_t cmd_id, float a, float b) {
 // of wrapping or going negative.
 uint8_t triggerPercentFromRaw(uint16_t raw) {
   long span = (long)TRIGGER_RAW_PRESSED - (long)TRIGGER_RAW_RELEASED;
-  if (span == 0) return 0; 
-  long pct = ((long)raw - (long)TRIGGER_RAW_RELEASED) * 100 / span;
+  if (span == 0) return 0;
+
+  // Small margin (raw counts) near each endpoint that snaps straight to
+  // 0/100 — absorbs sensor noise so a full press reliably reads 100 (and
+  // full release reliably reads 0) instead of landing at 99/1 just short
+  // of the endpoint due to noise or a truncated division.
+  const long PCT_MARGIN_RAW = 150;
+
+  long diff_from_released = (long)raw - (long)TRIGGER_RAW_RELEASED;
+  long diff_from_pressed  = (long)raw - (long)TRIGGER_RAW_PRESSED;
+
+  if (abs(diff_from_released) <= PCT_MARGIN_RAW) return 0;
+  if (abs(diff_from_pressed)  <= PCT_MARGIN_RAW) return 100;
+
+  // Rounded (not truncated) division for everything strictly in between.
+  long numerator = diff_from_released * 100;
+  long pct = (numerator + (span / 2)) / span;
   if (pct < 0)   pct = 0;
   if (pct > 100) pct = 100;
   return (uint8_t)pct;
@@ -96,6 +235,20 @@ void printLastOperateStatus(BNO::eStatus_t eStatus) {
 // ── Setup ─────────────────────────────────────────────────────────────────────
 void setup() {
   Serial.begin(115200);
+
+  // Load saved trigger calibration from flash, if it exists — otherwise
+  // the fallback defaults above (8980 / 2660) stay in effect.
+  trigger_prefs.begin(PREFS_NAMESPACE, false);
+  if (trigger_prefs.isKey(PREFS_KEY_RELEASED) && trigger_prefs.isKey(PREFS_KEY_PRESSED)) {
+    TRIGGER_RAW_RELEASED = trigger_prefs.getUShort(PREFS_KEY_RELEASED);
+    TRIGGER_RAW_PRESSED  = trigger_prefs.getUShort(PREFS_KEY_PRESSED);
+    Serial.print("Loaded trigger calibration from flash. RELEASED=");
+    Serial.print(TRIGGER_RAW_RELEASED);
+    Serial.print(" PRESSED=");
+    Serial.println(TRIGGER_RAW_PRESSED);
+  } else {
+    Serial.println("No saved trigger calibration found — using defaults.");
+  }
 
   // triggerEncoder.begin() calls Wire.begin() internally (no pins) since the
   // library defines USE_WIREBEGIN_ENABLED — called BEFORE our explicit
@@ -144,10 +297,14 @@ void loop() {
   delayMicroseconds(150);
 
   uint16_t trigger_raw = (uint16_t) triggerEncoder.angleR(U_RAW, true);
+
+  updateAutoCalibration(trigger_raw);
+
   uint8_t  trigger_pct  = triggerPercentFromRaw(trigger_raw);
 
-  // Uncomment while calibrating TRIGGER_RAW_RELEASED / TRIGGER_RAW_PRESSED:
-  //  Serial.println(trigger_raw);
+  // ---- DEBUG: uncomment this single block to see raw + percent together ----
+  // Serial.print("raw="); Serial.print(trigger_raw); Serial.print("  pct="); Serial.println(trigger_pct);
+  // ---------------------------------------------------------------------------
 
   ok &= sendJoyData(trigger_pct);
   delayMicroseconds(150);
