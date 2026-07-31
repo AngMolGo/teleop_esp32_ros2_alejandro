@@ -14,18 +14,21 @@ def generate_launch_description():
 
     pkg_share = get_package_share_directory('edu_interface')
 
-    # Rutas a archivos de configuración
+    # Paths to config files
     urdf_xacro = os.path.join(pkg_share, 'description', 'robot.urdf.xacro')
     rviz_config = os.path.join(pkg_share, 'rviz', 'edu_interface.rviz')
     controllers_yaml = os.path.join(pkg_share, 'config', 'ros2_control.yaml')
 
-    # Procesamiento del archivo Xacro del Robot Físico
+    # Turn the robot's Xacro file into a full URDF, for robot_state_publisher
+    # and ros2_control to use.
     robot_description_content = ParameterValue(
         Command([FindExecutable(name='xacro'), ' ', urdf_xacro]),
         value_type=str
     )
     robot_description = {'robot_description': robot_description_content}
-    
+
+    # Static link between the "map" and "world" frames — needed so RViz
+    # has a common reference frame for everything else.
     static_tf = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
@@ -33,6 +36,7 @@ def generate_launch_description():
         arguments=['0.0', '0.0', '0.0', '0.0', '0.0', '0.0', 'map', 'world'],
     )
 
+    # Publishes TF transforms from the robot's joint states
     robot_state_pub_node = Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
@@ -41,6 +45,7 @@ def generate_launch_description():
         parameters=[robot_description],
     )
 
+    # ros2_control's main node — loads the ODrive hardware interface
     odrive_controller_manager = Node(
         package='controller_manager',
         executable='ros2_control_node',
@@ -49,6 +54,7 @@ def generate_launch_description():
         parameters=[robot_description, controllers_yaml],
     )
 
+    # Publishes joint states (position/velocity/effort) from the ODrive
     odrive_broadcaster_spawner = Node(
         package='controller_manager',
         executable='spawner',
@@ -56,6 +62,8 @@ def generate_launch_description():
         output='screen',
     )
 
+    # Torque/effort controller — this is what edu_interface_control.py
+    # sends haptic commands to
     odrive_effort_spawner = Node(
         package='controller_manager',
         executable='spawner',
@@ -63,6 +71,8 @@ def generate_launch_description():
         output='screen',
     )
 
+    # The effort_controller can only load once the joint_state_broadcaster
+    # is up — this waits for it to finish starting before spawning it.
     delay_effort_spawner_after_broadcaster = RegisterEventHandler(
         event_handler=OnProcessExit(
             target_action=odrive_broadcaster_spawner,
@@ -70,6 +80,8 @@ def generate_launch_description():
         )
     )
 
+    # CAN bridge: reads IMU + joystick + trigger data from the ESP32 over
+    # CAN, and publishes it as ROS2 topics
     imu_node = Node(
         package='teleop_can_bridge',
         executable='teleop_can_bridge',
@@ -77,6 +89,7 @@ def generate_launch_description():
         output='screen',
     )
 
+    # RViz helper node for the interface (markers, visualization extras)
     edu_rviz_node = Node(
         package='edu_interface',
         executable='edu_interface_rviz_ros2',
@@ -84,6 +97,8 @@ def generate_launch_description():
         output='screen'
     )
 
+    # Main interface control node — delayed 3.5s so the ODrive and its
+    # controllers are fully up and ready before this starts sending commands
     edu_control_node = TimerAction(
         period=3.5,
         actions=[
@@ -109,7 +124,7 @@ def generate_launch_description():
         robot_state_pub_node,
         odrive_controller_manager,
         odrive_broadcaster_spawner,
-        delay_effort_spawner_after_broadcaster, 
+        delay_effort_spawner_after_broadcaster,
         imu_node,
         edu_rviz_node,
         edu_control_node,

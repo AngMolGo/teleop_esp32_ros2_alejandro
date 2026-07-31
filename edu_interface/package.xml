@@ -4,7 +4,7 @@
   <name>edu_interface</name>
   <version>0.0.0</version>
   <description>ODrive Ros2 control interface for Franka robot teleoperation</description>
-  <maintainer email="adiazbenav2025@ec-nantes.fr">Alejandro Diaz</maintainer>
+  <maintainer email="alejandro.diaz-benavidez@eleves.ec-nantes.fr">Alejandro Diaz</maintainer>
   <license>TODO: License declaration</license>
 
   <buildtool_depend>ament_python</buildtool_depend>

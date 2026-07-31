@@ -4,7 +4,7 @@
   <name>teleop_can_bridge</name>
   <version>0.0.0</version>
   <description>TODO: Package description</description>
-  <maintainer email="alejandro.diaz-benavidez@eleves.ec-nantes.fr">dayz</maintainer>
+  <maintainer email="alejandro.diaz-benavidez@eleves.ec-nantes.fr">Alejandro Diaz</maintainer>
   <license>TODO: License declaration</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>

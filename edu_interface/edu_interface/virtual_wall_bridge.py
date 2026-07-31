@@ -9,34 +9,42 @@ import time
 import math
 
 class VirtualWallBridge(Node):
+    """
+    Simulates a haptic "wall" at a fixed height. When the tool tip crosses
+    below that height, it publishes a resistive force (spring + damping)
+    on /force_franka, which edu_interface_control.py turns into torque
+    on the ODrive. Also draws the wall as an RViz marker.
+    """
+
     def __init__(self):
         super().__init__('virtual_wall_bridge')
 
         self.publisher_ = self.create_publisher(Float64, '/force_franka', 10)
         self.rviz_wall_pub = self.create_publisher(Marker, '/virtual_wall_marker', 10)
 
-        # Now driven by the TOOL TIP's real pose (includes the laparoscopic
-        # camera offset) instead of the ODrive's linear reading — the wall
-        # should react to whatever is actually touching it, tip included.
+        # Tracks the tool TIP's real pose (includes the camera offset),
+        # not just the flange — the wall should react to whatever is
+        # actually touching it.
         self.tip_pose_sub = self.create_subscription(
             PoseStamped, '/franka_tip_pose', self.tip_pose_callback, 10)
 
-        # Virtual wall height (world Z, tip frame)
+        # Height of the wall (world Z)
         self.z_wall_franka = 0.25
 
-        # Haptic wall parameters
-        self.K_stiffness = 250.0
-        self.B_damping = 4.0
-        self.max_force = 7.0
-        self.initial_force = 0.0
-        self.transition_zone = 0.005
+        # Spring-damper model for the wall
+        self.K_stiffness = 250.0     # N/m — how stiff the wall feels
+        self.B_damping = 4.0         # N/(m/s) — resists fast motion into the wall
+        self.max_force = 7.0         # N — safety cap on the output force
+        self.initial_force = 0.0     # extra force added right at first contact
+        self.transition_zone = 0.005 # meters — how fast initial_force ramps in
 
+        # Velocity estimate, used only for the damping term
         self.last_z = None
         self.last_time = None
         self.filtered_vel = 0.0
-        self.alpha = 0.2
+        self.alpha = 0.2  # low-pass filter strength (0-1, higher = less smoothing)
 
-        # RViz Marker configuration
+        # RViz marker showing the wall as a flat square
         self.wall_marker = Marker()
         self.wall_marker.header.frame_id = "world"
         self.wall_marker.ns = "haptic_wall"
@@ -57,7 +65,7 @@ class VirtualWallBridge(Node):
         current_z_tip = msg.pose.position.z
         current_time = time.time()
 
-        # Velocity estimation and filtering based on the real tip Z
+        # Estimate vertical velocity (needed for the damping term below)
         if self.last_z is not None and self.last_time is not None:
             dt = current_time - self.last_time
             if dt > 0.0:
@@ -67,13 +75,14 @@ class VirtualWallBridge(Node):
         self.last_z = current_z_tip
         self.last_time = current_time
 
-        # Haptic feedback calculation based on tip Z penetration
         if current_z_tip < self.z_wall_franka:
+            # Tip is past the wall — compute the resistive force
             penetration = self.z_wall_franka - current_z_tip
             smooth_factor = 1.0 - math.exp(-penetration / self.transition_zone)
 
             spring_force = (self.K_stiffness * penetration) + (self.initial_force * smooth_factor)
 
+            # Damping only opposes motion further INTO the wall, not out of it
             damping_force = 0.0
             if self.filtered_vel < 0.0:
                 damping_force = -self.B_damping * self.filtered_vel
@@ -85,7 +94,7 @@ class VirtualWallBridge(Node):
             msg_out.data = float(calculated_force)
             self.publisher_.publish(msg_out)
 
-            # Active (touching the wall): green
+            # Touching the wall: show it green
             self.wall_marker.color.r = 0.0
             self.wall_marker.color.g = 1.0
             self.wall_marker.color.b = 0.0
@@ -96,13 +105,14 @@ class VirtualWallBridge(Node):
                 throttle_duration_sec=0.5
             )
         else:
+            # Tip is clear of the wall — no force
             self.filtered_vel = 0.0
 
             msg_out = Float64()
             msg_out.data = 0.0
             self.publisher_.publish(msg_out)
 
-            # Inactive (not touching the wall): white
+            # Not touching the wall: show it white
             self.wall_marker.color.r = 1.0
             self.wall_marker.color.g = 1.0
             self.wall_marker.color.b = 1.0

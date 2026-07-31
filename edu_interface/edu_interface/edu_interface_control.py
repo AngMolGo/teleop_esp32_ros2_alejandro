@@ -9,39 +9,57 @@ from controller_manager_msgs.srv import SwitchController
 import time
 
 class EduInterfaceControl(Node):
+    """
+    Bridges the physical interface (joystick + ODrive linear rail) to the
+    Franka teleoperation stack. Reads joystick/button input, tracks the
+    rail's position, and sends torque commands back to the ODrive for
+    haptic feedback and gravity compensation.
+    """
+
     def __init__(self):
         super().__init__('edu_interface_control')
 
+        # Z-axis transmission on/off (Button A) and joystick XY on/off (Button D)
         self.interface = 'OFF'
         self.joystick_active = False
+
+        # Haptic force, as received from the wall/force source (Newtons),
+        # and the resulting torque command sent to the ODrive.
         self.force_franka = 0.0
         self.torque_value = 0.0
-        # Constant feedforward torque counteracting the rail's weight —
-        # tune empirically (see update_loop). 0.0 = no compensation yet.
+
+        # Constant torque that holds the rail up against its own weight.
+        # Needs to be tuned by hand — see update_loop() for how.
         self.gravity_comp_torque = 0.01
 
+        # Raw ODrive readings for the rail's axis
         self.raw_pos = 0.0
         self.vel = 0.0
         self.effort = 0.0
 
+        # Homing state: finds the rail's physical end-stop on startup
         self.homing_done = False
         self.odrive_connected = False
         self.pos_offset = 0.0
         self.last_pos_for_homing = 0.0
-
         self.homing_phase = 0
         self.homing_start_time = 0.0
         self.homing_stop_time = 0.0
 
-        self.max_travel = 0.135
+        self.max_travel = 0.135  # rail length in meters
+
+        # Button edge-detection (so a button only "fires" once per press)
         self.last_button_b = 0
         self.last_button_c = 0
 
+        # Z position tracking, plus the "clutch" offset used when
+        # re-engaging the Z axis so the tool doesn't jump
         self.current_pos_adjusted = 0.0
         self.virtual_pos = 0.0
         self.clutch_offset = 0.0
         self.clutch_engaged_now = False
 
+        # Joystick-driven X/Y position (world frame)
         self.virtual_x = 0.0
         self.virtual_y = 0.0
         self.joy_v_x = 0.0
@@ -49,11 +67,13 @@ class EduInterfaceControl(Node):
         self.max_joy_velocity = 0.33
         self.last_time = time.time()
 
-        # Software workspace limit (world XY plane), starting point derived from the
-        # FR3 ISO 9283 certified workspace cube (0.4 x 0.4 x 0.4 m). Conservative
-        # starting value — tune upward based on empirical tracking-error tests.
+        # Max distance the joystick can move the tool from center, in meters.
+        # Starting point based on the FR3's certified ISO 9283 workspace —
+        # tune this up if tracking stays accurate further out.
         self.max_xy_radius = 0.12
 
+        # Tracks whether the ODrive's effort_controller is currently active,
+        # so we don't send redundant activate/deactivate requests.
         self.hardware_active = False
 
         self.cli_switch = self.create_client(
@@ -77,15 +97,15 @@ class EduInterfaceControl(Node):
         self.rviz_msg_pub = self.create_publisher(
             JointState, 'interface_physical_state', 10)
 
-        # 1000 Hz — matches the controller's own control-loop rate, so the
-        # joystick/ODrive data reaches the controller (and thus the haptic
-        # wall) with less added latency than at 300 Hz.
+        # 1000 Hz — matches the Franka controller's own loop rate, so
+        # commands (and haptic feedback) reach it with minimal added delay.
         self.timer = self.create_timer(1.0 / 1000.0, self.update_loop)
         self.get_logger().info('Waiting for ODrive...')
 
     def set_hardware_controller(self, target_state: bool):
+        """Activates or deactivates the ODrive's effort_controller."""
         if self.hardware_active == target_state:
-            return
+            return  # already in the requested state, nothing to do
         if not self.cli_switch.service_is_ready():
             return
         req = SwitchController.Request()
@@ -100,9 +120,12 @@ class EduInterfaceControl(Node):
         self.hardware_active = target_state
 
     def clamp_xy_radius(self):
-        # Clamp the combined (virtual_x, virtual_y) vector to a circular workspace
-        # limit instead of clamping each axis independently, since a square clamp
-        # would allow diagonal combinations that exceed the arm's real reach.
+        """
+        Keeps the joystick's (X, Y) position inside a circular workspace
+        limit. A circle is used instead of a square limit on each axis,
+        because a square would let diagonal moves reach further than the
+        arm can actually go.
+        """
         dist = math.hypot(self.virtual_x, self.virtual_y)
         if dist > self.max_xy_radius:
             scale = self.max_xy_radius / dist
@@ -110,43 +133,39 @@ class EduInterfaceControl(Node):
             self.virtual_y *= scale
 
     def joy_callback(self, msg: Joy):
-        # Continuous tracking for Button A (Z-Axis Transmission Control)
+        # Button A: hold to mute the Z axis (pause insertion/retraction)
         if len(msg.buttons) > 0:
             current_button_a = msg.buttons[0]
-            # 0 or 6 means pressed/holding -> Mute transmission
-            if current_button_a in [0, 6]:
+            if current_button_a in [0, 6]:  # held down
                 if self.interface != 'OFF':
                     self.interface = 'OFF'
                     self.joy_v_x = 0.0
                     self.joy_v_y = 0.0
                     self.get_logger().info('Button A held: Z-axis transmission suspended.')
-            # 8 or 1 means released -> Resume transmission
-            else:
+            else:  # released
                 if self.interface != 'ON':
                     self.interface = 'ON'
                     self.clutch_engaged_now = True
                     self.get_logger().info('Button A released: Z-axis transmission active.')
 
-        # Continuous tracking for Button D (Joystick X/Y Mode Control)
+        # Button D: hold to enable joystick X/Y movement
         if len(msg.buttons) > 3:
             current_button_d = msg.buttons[3]
-            # 0 or 6 means pressed/holding -> Enable Joystick movement
-            if current_button_d in [0, 6]:
+            if current_button_d in [0, 6]:  # held down
                 if not self.joystick_active:
                     self.joystick_active = True
                     self.get_logger().info('Button D held: Joystick X/Y active.')
-            # Released -> Disable Joystick movement
-            else:
+            else:  # released
                 if self.joystick_active:
                     self.joystick_active = False
                     self.joy_v_x = 0.0
                     self.joy_v_y = 0.0
                     self.get_logger().info('Button D released: Joystick X/Y disabled.')
 
-        # Reset routine using Button B
+        # Button B: press once to reset everything back to the start position
         if len(msg.buttons) > 1:
             current_button_b = msg.buttons[1]
-            if current_button_b == 1 and self.last_button_b == 0:
+            if current_button_b == 1 and self.last_button_b == 0:  # rising edge
                 self.get_logger().warn('Reset triggered.')
 
                 self.joy_v_x = 0.0
@@ -166,11 +185,12 @@ class EduInterfaceControl(Node):
                 self.joystick_active = False
             self.last_button_b = current_button_b
 
-        # RCM Z recalibration using Button C (rising edge, one-shot):
-        # touch the tip to the incision point, then press C.
+        # Button C: press once to recalibrate the RCM height.
+        # Touch the tool tip to the patient's incision point first, then
+        # press this button — the current tip height becomes the new RCM Z.
         if len(msg.buttons) > 2:
             current_button_c = msg.buttons[2]
-            if current_button_c == 1 and self.last_button_c == 0:
+            if current_button_c == 1 and self.last_button_c == 0:  # rising edge
                 self.get_logger().warn('RCM Z recalibration triggered.')
                 rcm_msg = JointState()
                 rcm_msg.header.stamp = self.get_clock().now().to_msg()
@@ -178,7 +198,7 @@ class EduInterfaceControl(Node):
                 self.franka_msg_pub.publish(rcm_msg)
             self.last_button_c = current_button_c
 
-        # Process joystick inputs only when active
+        # Joystick axes only move the tool while Button D is held
         if len(msg.axes) > 1 and self.joystick_active:
             norm_x = (msg.axes[0] - 128.0) / 127.0
             norm_y = (msg.axes[1] - 128.0) / 127.0
@@ -194,10 +214,12 @@ class EduInterfaceControl(Node):
             self.joy_v_y = 0.0
 
     def force_franka_callback(self, msg: Float64):
+        """Converts the incoming haptic force (N) into a torque command."""
         self.force_franka = msg.data
         self.torque_value = 0.025 * self.force_franka
 
     def joint_state_callback(self, msg):
+        """Reads the ODrive's live position/velocity/effort for our axis."""
         if "cart_axis" in msg.name:
             idx = msg.name.index("cart_axis")
             if idx < len(msg.position):
@@ -209,28 +231,39 @@ class EduInterfaceControl(Node):
                 self.effort = msg.effort[idx]
 
     def publish_effort_command(self, torque: float):
+        """Sends a torque command to the ODrive's effort_controller."""
         cmd_msg = Float64MultiArray()
         cmd_msg.data = [torque]
         self.effort_cmd_pub.publish(cmd_msg)
 
     def process_homing(self):
+        """
+        Finds the rail's physical end-stop by gently pushing against it
+        and watching for the position to stop changing. Runs once at
+        startup, before normal operation begins.
+        """
         if not self.odrive_connected:
             return
         current_time = self.get_clock().now().nanoseconds / 1e9
 
         if self.homing_phase == 0:
+            # Push gently toward the end-stop
             self.set_hardware_controller(True)
             self.publish_effort_command(0.06)
             self.homing_start_time = current_time
             self.homing_phase = 1
             return
+
         if self.homing_phase == 1:
+            # Give it time to reach the end-stop before checking
             if (current_time - self.homing_start_time) < 1.5:
                 self.last_pos_for_homing = self.raw_pos
                 return
             self.homing_phase = 2
             return
+
         if self.homing_phase == 2:
+            # Wait for the position to stay still (hit the end-stop)
             if abs(self.raw_pos - self.last_pos_for_homing) < 0.002:
                 if self.homing_stop_time == 0.0:
                     self.homing_stop_time = current_time
@@ -241,10 +274,11 @@ class EduInterfaceControl(Node):
                     self.set_hardware_controller(False)
                     self.get_logger().info('Homing complete! ODrive released.')
             else:
-                self.homing_stop_time = 0.0
+                self.homing_stop_time = 0.0  # still moving, keep waiting
             self.last_pos_for_homing = self.raw_pos
 
     def update_loop(self):
+        """Main loop, runs at 1000 Hz. Tracks position and sends torque."""
         current_wall_time = time.time()
         dt = current_wall_time - self.last_time
         self.last_time = current_wall_time
@@ -253,14 +287,18 @@ class EduInterfaceControl(Node):
             self.process_homing()
             return
 
+        # Convert the raw ODrive reading into a Z position in meters
         raw_travel_m = ((self.raw_pos - self.pos_offset) * 25) / 1000.0
         self.current_pos_adjusted = self.max_travel + raw_travel_m
 
+        # Keep Z within the rail's physical length
         if self.current_pos_adjusted < 0.0:
             self.current_pos_adjusted = 0.0
         elif self.current_pos_adjusted > self.max_travel:
             self.current_pos_adjusted = self.max_travel
 
+        # When Z transmission is re-enabled (Button A released), avoid a
+        # jump by remembering the offset between the rail and the tool.
         if self.clutch_engaged_now:
             self.clutch_offset = self.virtual_pos - self.current_pos_adjusted
             self.clutch_engaged_now = False
@@ -271,9 +309,9 @@ class EduInterfaceControl(Node):
         if self.joystick_active:
             self.virtual_x += self.joy_v_x * dt
             self.virtual_y += self.joy_v_y * dt
-            # Enforce the ISO 9283 workspace-derived XY limit after integrating
             self.clamp_xy_radius()
 
+        # Publish rail state for RViz visualization
         rviz_msg = JointState()
         rviz_msg.header.stamp = self.get_clock().now().to_msg()
         rviz_msg.name = ["cart_axis"]
@@ -282,32 +320,26 @@ class EduInterfaceControl(Node):
         rviz_msg.effort = [self.effort]
         self.rviz_msg_pub.publish(rviz_msg)
 
+        # Publish the combined interface state (Z, X, Y + button flags) for
+        # the Franka controller to consume every cycle.
         state_msg = JointState()
         state_msg.header.stamp = self.get_clock().now().to_msg()
         state_msg.name = ["state"]
         state_msg.position = [self.virtual_pos, self.virtual_x, self.virtual_y]
         state_msg.velocity = [self.vel, self.joy_v_x, self.joy_v_y]
-        # effort[1] carries the Button D (joystick active) flag so the
-        # controller can detect its release edge to freeze the RCM X,Y.
+        # effort[1] carries the Button D flag, so the Franka controller can
+        # tell exactly when the joystick is released (used for the RCM).
         state_msg.effort = [self.effort, 1.0 if self.joystick_active else 0.0, 0.0]
-
-        # Published every cycle now (not gated by interface/joystick state)
-        # so the controller always receives the current joystick_active
-        # flag and never misses the release edge.
         self.franka_msg_pub.publish(state_msg)
 
-        # Gravity compensation: since the trigger encoder added weight to
-        # the tool tip, the rail now sags down under its own weight. A
-        # constant feedforward torque (independent of any haptic force)
-        # counteracts that pull. This requires the effort_controller to
-        # stay permanently active — it can no longer be switched off when
-        # idle, since without it the rail would just fall again.
-        #
-        # NOTE: sign and magnitude must be found empirically — start at 0.0
-        # and increase in small steps (e.g. 0.01) while watching the rail:
-        # too little -> still sags; too much -> rail creeps/drifts upward
-        # on its own; correct value holds position roughly still at rest.
-        # If it drifts UP instead of countering the sag, flip the sign.
+
+        # To tune gravity_comp_torque: start at 0.0 and raise it in small
+        # steps (e.g. 0.01) while watching the rail at rest.
+        #   - too low  -> rail still sags down
+        #   - too high -> rail slowly rises on its own
+        #   - correct  -> rail stays still with nothing touching it
+        # If raising the value makes it rise instead of counteracting the
+        # sag, the sign is backwards — try a negative value instead.
         self.set_hardware_controller(True)
 
         max_torque = 0.18

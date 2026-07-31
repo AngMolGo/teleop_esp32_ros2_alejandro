@@ -1,8 +1,8 @@
 // ================================================================
 //  cart_imp_6dof.cpp
 //
-//  Loi d'impédance cartésienne appliquée à la POINTE DE L'OUTIL
-//  (caméra laparoscopique), avec verticalisation et pivot RCM.
+//  Cartesian impedance control applied to the TOOL TIP (laparoscopic
+//  camera), including automatic verticalization and RCM pivoting.
 // ================================================================
 
 #include <franka_ls2n/cart_imp_6dof.hpp>
@@ -13,8 +13,10 @@
 namespace franka_controllers {
 
 // ================================================================
-// 6D CARTESIAN ERROR COMPUTATION
+// 6D CARTESIAN ERROR
 // ================================================================
+// Computes [position error, orientation error] between a desired and a
+// current pose. Orientation error is expressed as angle*axis (one 3-vector).
 Eigen::Matrix<double,6,1> CartImp6DoF::poseError(
     const Eigen::Affine3d& desired,
     const Eigen::Affine3d& current) {
@@ -25,6 +27,8 @@ Eigen::Matrix<double,6,1> CartImp6DoF::poseError(
   Eigen::Quaterniond q_des(desired.linear());
   Eigen::Quaterniond q_cur(current.linear());
 
+  // q and -q represent the same rotation — flip q_cur if needed so the
+  // error takes the shortest path instead of spinning the long way around.
   if (q_des.coeffs().dot(q_cur.coeffs()) < 0.0) {
     q_cur.coeffs() << -q_cur.coeffs();
   }
@@ -38,19 +42,19 @@ Eigen::Matrix<double,6,1> CartImp6DoF::poseError(
   return err;
 }
 
-// Rate-limits a pose reference: moves "current" toward "target" by at most
-// max_trans_step (translation) and max_angle_step (rotation, shortest-path
-// angle-axis) per call — smooths abrupt reference jumps (e.g. a large IMU
-// rotation, amplified by the RCM lever arm into a big position swing) before
-// they reach the impedance law, so the real trajectory doesn't lag behind
-// and drift off the RCM constraint mid-motion. Ported from cart_imp_6dof_needle.
+// Moves "current" toward "target" by at most max_trans_step (translation)
+// and max_angle_step (rotation) per call. This smooths out sudden reference
+// jumps — for example a large IMU rotation, which the RCM's lever arm turns
+// into a big position swing — before they reach the impedance law. Without
+// this, the real robot can't keep up and ends up drifting off the RCM path
+// mid-motion, even though the start and end points still match.
 Eigen::Affine3d CartImp6DoF::rateLimitPose(
     const Eigen::Affine3d& current, const Eigen::Affine3d& target,
     double max_trans_step, double max_angle_step) {
 
   Eigen::Affine3d result;
 
-  // --- Translation: linear interpolation, capped at max_trans_step per cycle ---
+  // Translation: straight line toward the target, capped at max_trans_step
   Eigen::Vector3d delta_pos = target.translation() - current.translation();
   double dist = delta_pos.norm();
   if (dist <= max_trans_step || dist < 1e-9) {
@@ -59,7 +63,7 @@ Eigen::Affine3d CartImp6DoF::rateLimitPose(
     result.translation() = current.translation() + delta_pos * (max_trans_step / dist);
   }
 
-  // --- Orientation: angle-axis interpolation, capped at max_angle_step per cycle ---
+  // Orientation: same idea, but as a capped rotation instead of a distance
   Eigen::Quaterniond q_current(current.linear());
   Eigen::Quaterniond q_target(target.linear());
 
@@ -67,6 +71,8 @@ Eigen::Affine3d CartImp6DoF::rateLimitPose(
   delta_q.normalize();
 
   Eigen::AngleAxisd delta_aa(delta_q);
+  // Eigen always gives an angle between 0 and pi — if the raw angle is
+  // larger, the shortest path is actually the other way around.
   if (delta_aa.angle() > M_PI) {
     delta_aa.angle() = 2.0 * M_PI - delta_aa.angle();
     delta_aa.axis() = -delta_aa.axis();
@@ -93,6 +99,7 @@ CallbackReturn CartImp6DoF::on_init() {
   return CallbackReturn::SUCCESS;
 }
 
+// Declares which joint command interfaces this controller writes to.
 controller_interface::InterfaceConfiguration
 CartImp6DoF::command_interface_configuration() const {
   controller_interface::InterfaceConfiguration c;
@@ -102,6 +109,7 @@ CartImp6DoF::command_interface_configuration() const {
   return c;
 }
 
+// Declares which joint state interfaces this controller reads from.
 controller_interface::InterfaceConfiguration
 CartImp6DoF::state_interface_configuration() const {
   controller_interface::InterfaceConfiguration c;
@@ -121,8 +129,8 @@ CallbackReturn CartImp6DoF::on_configure(const rclcpp_lifecycle::State&) {
   K_.setZero(); D_.setZero();
   for (int i = 0; i < 6; i++) { K_(i,i) = k[i]; D_(i,i) = d[i]; }
 
-  // Fixed flange -> camera-tip transform (pitch about local Y, then
-  // translate the full tool length along the rotated Z axis).
+  // Fixed transform from the flange to the camera tip: pitch about the
+  // flange's local Y axis, then move forward by the tool's length.
   Eigen::Matrix3d R_tool = Eigen::AngleAxisd(tool_angle_, Eigen::Vector3d::UnitY()).toRotationMatrix();
   T_tool_.setIdentity();
   T_tool_.linear()      = R_tool;
@@ -136,20 +144,17 @@ CallbackReturn CartImp6DoF::on_configure(const rclcpp_lifecycle::State&) {
       "/imu", 10,
       std::bind(&CartImp6DoF::imuCallback, this, std::placeholders::_1));
 
-  // Publisher for real-time telemetry (Used by RViz Python script).
-  // NOTE: still publishes the FLANGE pose, unchanged — the camera
-  // visualizer node computes the tool offset independently.
+  // Real-time telemetry for the RViz Python scripts. Publishes the FLANGE
+  // pose — the camera visualizer applies the tool offset on its own.
   pub_tcp_pose_ = get_node()->create_publisher<geometry_msgs::msg::PoseStamped>(
       "/franka_tcp_pose", 10);
 
-  // Real (measured) TOOL TIP pose — includes the camera offset, unlike
-  // /franka_tcp_pose (flange only). For any node that needs where the tip
-  // actually is, e.g. the haptic virtual wall.
+  // Real TOOL TIP pose (includes the camera offset), for anything that
+  // needs to know where the tip actually is — e.g. the haptic virtual wall.
   pub_tip_pose_ = get_node()->create_publisher<geometry_msgs::msg::PoseStamped>(
       "/franka_tip_pose", 10);
 
-  // RCM point, for RViz visualization (only meaningful once captured,
-  // right after verticalization completes).
+  // RCM point, for RViz — only meaningful once verticalization finishes.
   pub_rcm_position_ = get_node()->create_publisher<geometry_msgs::msg::PointStamped>(
       "/franka_rcm_position", 10);
 
@@ -181,17 +186,17 @@ CallbackReturn CartImp6DoF::on_activate(const rclcpp_lifecycle::State&) {
 }
 
 // ================================================================
-// REAL-TIME CONTROL LOOP (1000 Hz)
+// REAL-TIME CONTROL LOOP (runs at 1000 Hz)
 // ================================================================
 controller_interface::return_type CartImp6DoF::update(
     const rclcpp::Time&, const rclcpp::Duration& period) {
 
   updateJointStates();
 
-  // ---- INITIALIZATION PHASE -----------------------------------
+  // ---- STARTUP: wait, then capture the starting pose --------------
   if (!initialized_) {
     for (int i = 0; i < num_joints; i++)
-      command_interfaces_[i].set_value(0.0);
+      command_interfaces_[i].set_value(0.0);   // stay passive while waiting
 
     if (++init_counter_ > wait_cycles_ && q_.norm() > 0.01) {
       KinematicsResult tip_init = computeTipKinematics(q_);
@@ -201,8 +206,8 @@ controller_interface::return_type CartImp6DoF::update(
       q_nullspace_   = q_;
       initialized_   = true;
 
-      // Verticalization starts automatically, in place: position stays
-      // fixed, orientation slerps to align the tip's Z axis with world -Z.
+      // Kick off verticalization automatically: position stays fixed,
+      // orientation will slerp until the tip's Z axis points straight down.
       q_vert_start_ = Eigen::Quaterniond(tip_init.pose.linear());
       Eigen::Vector3d z_cur = tip_init.pose.linear().col(2);
       Eigen::Vector3d z_target(0.0, 0.0, -1.0);
@@ -211,6 +216,7 @@ controller_interface::return_type CartImp6DoF::update(
       double c = z_cur.dot(z_target);
       Eigen::Quaterniond q_delta;
       if (s < 1e-9) {
+        // z_cur and z_target are already parallel or exactly opposite
         q_delta = (c > 0.0) ? Eigen::Quaterniond::Identity()
                              : Eigen::Quaterniond(Eigen::AngleAxisd(M_PI, z_cur.unitOrthogonal()));
       } else {
@@ -229,26 +235,27 @@ controller_interface::return_type CartImp6DoF::update(
 
   const double dt = period.seconds() > 0.0 ? period.seconds() : 0.001;
 
-  // ---- VERTICALIZATION (automatic, in place — position fixed) --------
+  // ---- VERTICALIZATION: rotate in place, position untouched --------
   if (phase_ == OperationPhase::VERTICALIZING) {
     vert_t_ += dt;
     double s = std::min(1.0, vert_t_ / vert_duration_);
 
     Eigen::Quaterniond q_interp = q_vert_start_.slerp(s, q_vert_target_);
     desired_pose_.linear() = q_interp.toRotationMatrix();
-    // desired_pose_.translation() intentionally left untouched: no RCM
-    // exists yet, so the tip simply reorients about its own position.
+    // Position is left alone on purpose: there's no RCM point yet, so
+    // the tip just spins in place until it's pointing straight down.
 
     if (s >= 1.0) {
-      // RCM depth (Z) and the ODrive reference at this instant, captured
-      // right after verticalization — independent of any later Z movement.
+      // Verticalization just finished — capture the RCM depth (Z) and
+      // the current ODrive reading as our reference point. Everything
+      // from here on is measured relative to this exact moment.
       KinematicsResult tip_now = computeTipKinematics(q_);
       Eigen::Vector3d z0_capture = tip_now.pose.linear().col(2);
       rcm_position_ = tip_now.pose.translation() + rcm_ref_depth_ * z0_capture;
       cmd_dz_at_rcm_capture_ = cmd_dz_;
 
-      pose_des_init_ = desired_pose_;   // vertical orientation reference for positioning mode
-      pose_home_     = desired_pose_;   // immutable snapshot — what Reset always restores
+      pose_des_init_ = desired_pose_;   // vertical pose used as the positioning-mode baseline
+      pose_home_     = desired_pose_;   // fixed copy — this is what Reset always goes back to
 
       phase_ = OperationPhase::TELEOP;
       debug_counter_ = 0;
@@ -261,19 +268,20 @@ controller_interface::return_type CartImp6DoF::update(
     }
   }
 
-  // ---- TELEOP: evaluated every cycle, no one-shot transition or lock ---
+  // ---- TELEOP: normal operation, checked every cycle -----------------
   if (phase_ == OperationPhase::TELEOP) {
     std::lock_guard<std::mutex> lock(cmd_mutex_);
 
-    // Both branches are expressed relative to the SAME reference (the
-    // ODrive reading right when verticalization ended), so the two modes
-    // agree exactly at depth_delta == 0 — no jump when Button D toggles.
+    // Both modes below measure Z relative to the SAME reference point
+    // (the ODrive reading right when verticalization ended). That's what
+    // makes them line up exactly at depth_delta == 0 — no jump when
+    // Button D is pressed or released.
     double depth_delta = cmd_dz_ - cmd_dz_at_rcm_capture_;
 
     if (joystick_active_) {
-      // Positioning mode (Button D held): direct joystick control, camera
-      // stays vertical (IMU intentionally ignored here), RCM's X,Y is
-      // continuously re-synced to the tip's current X,Y.
+      // Positioning mode (Button D held): the joystick moves X,Y and the
+      // ODrive moves Z directly. The camera stays vertical — IMU input is
+      // ignored here on purpose. The RCM's X,Y keeps following the tip.
       Eigen::Vector3d base_x = Eigen::Vector3d::UnitX();
       Eigen::Vector3d base_y = Eigen::Vector3d::UnitY();
       Eigen::Vector3d z0 = pose_des_init_.linear().col(2);
@@ -287,9 +295,10 @@ controller_interface::return_type CartImp6DoF::update(
       rcm_position_.x() = desired_pose_.translation().x();
       rcm_position_.y() = desired_pose_.translation().y();
     } else {
-      // RCM mode (Button D released): orientation from the IMU's total
-      // delta; position pivots around the fixed RCM point along the
-      // tool's current axis. rcm_position_ stays untouched.
+      // RCM mode (Button D released): orientation comes from the IMU's
+      // total rotation. Position pivots around the fixed RCM point, along
+      // whichever direction the tool is currently pointing. The RCM point
+      // itself never moves in this mode.
       Eigen::Quaterniond q_init(pose_des_init_.linear());
       Eigen::Quaterniond q_des = (q_init * active_dq_).normalized();
       Eigen::Vector3d axis_now = q_des.toRotationMatrix().col(2);
@@ -299,8 +308,8 @@ controller_interface::return_type CartImp6DoF::update(
       desired_pose_.linear() = q_des.toRotationMatrix();
     }
 
-    // Diagnostic: print once right after capture, then roughly twice per
-    // second, so we can see the exact numbers at the moment of any jump.
+    // Debug print: once right after capture, then about twice a second —
+    // useful for catching the exact numbers if something jumps.
     if (debug_counter_ < 3 || debug_counter_ % 500 == 0) {
       RCLCPP_INFO(get_node()->get_logger(),
           "[TELEOP] D=%d depth_delta=%.4f cmd_dz=%.4f active_dq=(w%.3f,x%.3f,y%.3f,z%.3f) desired=(%.4f,%.4f,%.4f) rcm=(%.4f,%.4f,%.4f)",
@@ -312,16 +321,15 @@ controller_interface::return_type CartImp6DoF::update(
     debug_counter_++;
   }
 
-  // ---- TRAJECTORY SHAPING (rate-limited reference fed to the law) ----
+  // ---- TRAJECTORY SHAPING: smooth the reference before using it -------
   double max_trans_step = dx_max_ * dt;
   double max_angle_step = dtheta_max_ * dt;
   delta_pose_d_ = rateLimitPose(delta_pose_d_, desired_pose_, max_trans_step, max_angle_step);
 
-  // ---- CARTESIAN IMPEDANCE CONTROL LAW (acts on the TOOL TIP) -------
-  // Flange kinematics computed ONCE per cycle here — reused below both to
-  // derive the tip (for the control law) and for telemetry, instead of
-  // walking the DH chain twice (once inside computeTipKinematics, once
-  // again separately for /franka_tcp_pose) as before.
+  // ---- CARTESIAN IMPEDANCE CONTROL LAW (acts on the tool tip) --------
+  // The flange kinematics are computed ONCE per cycle here, then reused
+  // both for the tip (control law) and for telemetry below — instead of
+  // computing the whole DH chain twice, like before this optimization.
   KinematicsResult flange = computeKinematics(q_);
   KinematicsResult tip    = computeTipFromFlange(flange);
   const Eigen::Affine3d&            X_cur = tip.pose;
@@ -335,7 +343,10 @@ controller_interface::return_type CartImp6DoF::update(
 
   Eigen::Matrix<double,7,1> tau = J.transpose() * (K_ * error - D_ * Xdot_filtered_);
 
-  // ---- NULL-SPACE PROJECTION (fixed-size types, damped task-space pinv) --
+  // ---- NULL-SPACE: keep the arm in a comfortable pose, without ----
+  // ---- affecting the tip's motion --------------------------------
+  // Damped pseudo-inverse (a 6x6 inversion instead of a full SVD) — much
+  // cheaper to compute every cycle at 1kHz.
   Eigen::Matrix<double,6,6> JJt_damped =
       J * J.transpose() + lambda_ns_ * lambda_ns_ * Eigen::Matrix<double,6,6>::Identity();
   Eigen::Matrix<double,7,6> J_pinv = J.transpose() * JJt_damped.inverse();
@@ -347,11 +358,10 @@ controller_interface::return_type CartImp6DoF::update(
 
   tau += tau_null;
 
-  // ---- TELEMETRY (FLANGE pose, reused from above — not recomputed) ----
+  // ---- TELEMETRY: flange pose (reused, not recomputed) ---------------
   geometry_msgs::msg::PoseStamped pose_msg;
   pose_msg.header.stamp = get_node()->now();
   pose_msg.header.frame_id = robot_type_ + "_link0";
-
 
   pose_msg.pose.position.x = flange.pose.translation().x();
   pose_msg.pose.position.y = flange.pose.translation().y();
@@ -365,8 +375,8 @@ controller_interface::return_type CartImp6DoF::update(
 
   pub_tcp_pose_->publish(pose_msg);
 
-  // Real TOOL TIP pose (reuses `tip`, already computed above for the
-  // impedance law — includes the camera offset, unlike the flange pose).
+  // Real tool tip pose (reuses `tip` from the control law above — no
+  // extra computation needed). Includes the camera offset.
   geometry_msgs::msg::PoseStamped tip_msg;
   tip_msg.header.stamp = pose_msg.header.stamp;
   tip_msg.header.frame_id = pose_msg.header.frame_id;
@@ -380,6 +390,7 @@ controller_interface::return_type CartImp6DoF::update(
   tip_msg.pose.orientation.w = q_tip.w();
   pub_tip_pose_->publish(tip_msg);
 
+  // Only publish the RCM point once it actually exists (after verticalization)
   if (phase_ == OperationPhase::TELEOP) {
     geometry_msgs::msg::PointStamped rcm_msg;
     rcm_msg.header.stamp = pose_msg.header.stamp;
@@ -390,7 +401,7 @@ controller_interface::return_type CartImp6DoF::update(
     pub_rcm_position_->publish(rcm_msg);
   }
 
-  // ---- TORQUE COMMAND DISPATCH (Safety Saturation ±20 Nm) ------
+  // ---- SEND THE FINAL TORQUE (capped at ±20 Nm for safety) ----------
   for (int i = 0; i < num_joints; i++) {
     double tau_cmd = std::max(-20.0, std::min(20.0, tau(i)));
     command_interfaces_[i].set_value(tau_cmd);
@@ -400,7 +411,7 @@ controller_interface::return_type CartImp6DoF::update(
 }
 
 // ================================================================
-// JOINT DATA ACQUISITION
+// READ JOINT STATE FROM HARDWARE
 // ================================================================
 void CartImp6DoF::updateJointStates() {
   for (int i = 0; i < num_joints; i++) {
@@ -410,7 +421,7 @@ void CartImp6DoF::updateJointStates() {
 }
 
 // ================================================================
-// INTERFACE STATE CALLBACK (JOYSTICK / BUTTONS)
+// INTERFACE CALLBACK (joystick, ODrive, and button messages)
 // ================================================================
 void CartImp6DoF::interfaceStateCallback(
     const sensor_msgs::msg::JointState::SharedPtr msg) {
@@ -419,21 +430,21 @@ void CartImp6DoF::interfaceStateCallback(
   std::lock_guard<std::mutex> lock(cmd_mutex_);
 
   if (msg->name[0] == "RESET") {
-    // Always restore from pose_home_ (immutable snapshot from right after
-    // verticalization) — undoes any Button C recalibration, so Reset is a
-    // true full reset regardless of calibration state.
+    // Always restore from pose_home_ (the fixed snapshot from right after
+    // verticalization). This undoes any Button C recalibration too, so
+    // Reset is a true full reset no matter what's been calibrated since.
     desired_pose_  = pose_home_;
-    delta_pose_d_  = pose_home_;   // immediate, not rate-limited — this is an emergency reset
+    delta_pose_d_  = pose_home_;   // jump immediately — this is an emergency reset, no smoothing
     pose_des_init_ = pose_home_;
     rcm_ref_depth_ = rcm_ref_depth_initial_;
     rcm_position_  = pose_home_.translation()
                     + rcm_ref_depth_ * pose_home_.linear().col(2);
     cmd_dx_ = 0.0;
     cmd_dy_ = 0.0;
-    // Re-baseline to 0, matching that the Python node also resets its
-    // virtual_pos to 0 on this same button — not the old reference value,
-    // which would otherwise get overwritten by the very next message and
-    // leave depth_delta artificially non-zero.
+    // Reset to 0 (not the old reference value) because the Python
+    // interface node also resets its own position reading to 0 on this
+    // same button — otherwise the very next message would overwrite this
+    // and leave depth_delta non-zero by mistake.
     cmd_dz_ = 0.0;
     cmd_dz_at_rcm_capture_ = 0.0;
     active_dq_ = Eigen::Quaterniond::Identity();
@@ -444,27 +455,25 @@ void CartImp6DoF::interfaceStateCallback(
   }
 
   if (msg->name[0] == "SET_RCM_Z") {
-    // Button C: the tool tip is physically touching the incision point
-    // right now — recalibrate the RCM's Z to the tip's current Z. X,Y
-    // keep working exactly as before (still driven by Button D tracking).
-    // The reference depth resets to 0, since tip and RCM coincide at this
-    // exact instant; ODrive reference also re-baselines to this instant.
+    // Button C: the tool tip is touching the incision point right now —
+    // recalibrate the RCM's Z to match. X,Y are left alone (still driven
+    // by Button D as usual). The depth reference resets to 0, since the
+    // tip and the RCM point are the exact same spot at this instant.
     if (phase_ == OperationPhase::TELEOP) {
       KinematicsResult tip_now = computeTipKinematics(q_);
       rcm_position_.z() = tip_now.pose.translation().z();
       rcm_ref_depth_ = 0.0;
       cmd_dz_at_rcm_capture_ = cmd_dz_;
-      // Keep the positioning-mode Z reference consistent with the new
-      // calibration too (X,Y untouched), so Button D doesn't jump.
+      // Keep the positioning-mode Z baseline in sync too, so Button D
+      // doesn't jump after this recalibration.
       pose_des_init_.translation().z() = rcm_position_.z();
       RCLCPP_INFO(get_node()->get_logger(), "RCM Z recalibrated at tip Z=%.4f", rcm_position_.z());
     }
     return;
   }
 
-  // Joystick-active flag (Button D), carried in effort[1] of the state
-  // message — read on every message, since TELEOP evaluates it every
-  // control cycle (no one-shot edge to catch).
+  // Button D state (joystick on/off), sent in effort[1] of every message —
+  // read every time, since TELEOP checks it every single cycle.
   if (msg->effort.size() > 1) {
     joystick_active_ = msg->effort[1] > 0.5;
   }
@@ -483,7 +492,7 @@ void CartImp6DoF::interfaceStateCallback(
 }
 
 // ================================================================
-// INERTIAL SENSOR CALLBACK (IMU)
+// IMU CALLBACK
 // ================================================================
 void CartImp6DoF::imuCallback(
     const sensor_msgs::msg::Imu::SharedPtr msg) {
@@ -498,23 +507,28 @@ void CartImp6DoF::imuCallback(
   q_imu_raw.normalize();
 
   if (!imu_initialized_) {
+      // First reading: save it as the "zero" reference everything else
+      // will be measured against.
       q_imu_init_ = q_imu_raw;
       imu_initialized_ = true;
       RCLCPP_INFO(get_node()->get_logger(), "IMU Zero Reference Frame Registered.");
       return;
   }
 
+  // Total rotation since the zero reference
   Eigen::Quaterniond q_delta_imu = q_imu_init_.inverse() * q_imu_raw;
   q_delta_imu.normalize();
 
+  // Fixed correction between how the IMU is physically mounted and how
+  // the tool's frame is defined (45 deg about Z, then -90 deg about X).
   Eigen::Quaterniond q_offset =
       Eigen::Quaterniond(Eigen::AngleAxisd(M_PI / 4.0, Eigen::Vector3d::UnitZ())) *
       Eigen::Quaterniond(Eigen::AngleAxisd(-M_PI / 2.0, Eigen::Vector3d::UnitX()));
 
   active_dq_ = q_offset * q_delta_imu * q_offset.inverse();
   active_dq_.normalize();
-  // TELEOP reads active_dq_ continuously every cycle when Button D is
-  // released — no consume-flag needed here.
+  // active_dq_ is read directly by TELEOP every cycle whenever Button D
+  // is released — no flag or handshake needed here.
 }
 
 }  // namespace franka_controllers
